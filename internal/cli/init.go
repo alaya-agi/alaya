@@ -49,11 +49,16 @@ func newInitCmd(e *env) *cobra.Command {
 			if !loaded.ConfigFileExists {
 				homeDir, _ := e.userHomeDir()
 				template := config.Template(cfg, homeDir)
-				if err := config.WriteFile(loaded.ConfigFile, template); err != nil {
+				created, err := config.CreateNew(loaded.ConfigFile, template)
+				if err != nil {
 					return fmt.Errorf("write default config: %w", err)
 				}
-				configCreated = true
-				logger.Info("configuration created", "path", loaded.ConfigFile)
+				configCreated = created
+				if created {
+					logger.Info("configuration created", "path", loaded.ConfigFile)
+				} else {
+					logger.Info("configuration kept", "path", loaded.ConfigFile)
+				}
 			} else {
 				logger.Info("configuration kept", "path", loaded.ConfigFile)
 			}

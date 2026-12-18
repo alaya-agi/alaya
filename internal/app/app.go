@@ -9,13 +9,20 @@ package app
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
+	"path/filepath"
+	"strings"
 	"time"
 
+	"github.com/alaya-agi/alaya/internal/application/backup"
+	"github.com/alaya-agi/alaya/internal/application/lifecycle"
 	"github.com/alaya-agi/alaya/internal/config"
 	"github.com/alaya-agi/alaya/internal/storage/sqlite"
+	"github.com/alaya-agi/alaya/migrations"
 )
 
 // Runtime owns the resources of one ALAYA process.
@@ -64,6 +71,52 @@ func (r *Runtime) OpenDatabase(ctx context.Context, create bool) error {
 
 // DB returns the open database handle, or nil if OpenDatabase has not succeeded.
 func (r *Runtime) DB() *sql.DB { return r.db }
+
+// LifecycleQueries returns the read-side lifecycle service backed by the open
+// database. It fails when the database has not been opened.
+func (r *Runtime) LifecycleQueries() (*lifecycle.QueryService, error) {
+	store, err := r.lifecycleStore()
+	if err != nil {
+		return nil, err
+	}
+	return lifecycle.NewQueryService(store), nil
+}
+
+// EventIngestion returns the idempotent lifecycle event ingestion service
+// backed by the open database.
+func (r *Runtime) EventIngestion() (*lifecycle.IngestionService, error) {
+	store, err := r.lifecycleStore()
+	if err != nil {
+		return nil, err
+	}
+	return lifecycle.NewIngestionService(store, r.Logger, lifecycle.IngestionOptions{
+		PreserveRawPayloads: r.Config.Config.Capture.RawPayloads,
+	}), nil
+}
+
+func (r *Runtime) lifecycleStore() (lifecycle.Store, error) {
+	if r.db == nil {
+		return nil, errors.New("app: database is not open")
+	}
+	return sqlite.NewLifecycleStore(r.db), nil
+}
+
+// Backups returns the backup service. fsys supplies the migration set used to
+// verify and upgrade restored databases; nil selects the embedded migrations.
+// The database does not need to be open (restore must not open the target).
+func (r *Runtime) Backups(fsys fs.FS) (*backup.Service, error) {
+	cfg := r.Config.Config
+	if strings.TrimSpace(cfg.Storage.Path) == "" {
+		return nil, errors.New("app: storage.path is empty")
+	}
+	if fsys == nil {
+		fsys = migrations.FS
+	}
+	busyTimeout := time.Duration(cfg.Storage.BusyTimeout) * time.Millisecond
+	engine := sqlite.NewBackupEngine(r.db, busyTimeout, fsys)
+	backupDir := filepath.Join(cfg.Data.Directory, "backups")
+	return backup.NewService(engine, backupDir, cfg.Storage.Path), nil
+}
 
 // Close releases owned resources. It is safe to call more than once.
 func (r *Runtime) Close() error {

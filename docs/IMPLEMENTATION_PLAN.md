@@ -1,7 +1,7 @@
 # ALAYA — Implementation Plan
 
 **Source of truth:** [mvp-design.md](mvp-design.md) (Technical Architecture & Implementation Specification v0.1)
-**Status:** Phase 1 implemented and verified. Phase 2 is **not** started (per the workflow, Phase 1 results are presented for review first).
+**Status:** Phase 1 implemented and verified. Phase 2 (Core Domain & Lifecycle Event Protocol) implemented; Phase 1 review findings (multi-document YAML, `raw_payloads: false`, concurrency-safe config creation, CI) addressed. Phase 3 not started.
 **Last updated:** 2026-12-18
 
 ## 1. Specification Analysis
@@ -21,7 +21,9 @@ Required in the MVP (spec §2.2): local runtime, SQLite persistence, unified lif
 
 Explicitly deferred (not built): multi-agent collective intelligence, distributed sync, autonomous task execution or goal generation, full causal discovery/inference, vector database, web console, multi-user collaboration, self-modifying governance policies, independent orchestration runtime, microservices/daemons/HTTP APIs.
 
-**Phase 1 scope is narrower still:** project foundation only (config, logging, SQLite connection, migration framework, CLI entry point, `version`/`init`/`status`/`doctor`/`config show`, tests, docs). No domain entities, MCP server, adapters or skills yet.
+**Phase 1 scope:** project foundation only (config, logging, SQLite connection, migration framework, CLI entry point, `version`/`init`/`status`/`doctor`/`config show`, tests, docs).
+
+**Phase 2 scope (implemented):** Agent, Session, Task and Event domain models; provider-independent `LifecycleEvent` protocol; idempotent `EventIngestionService`; task correlation priority; migration `0002` (agents, sessions, tasks, events + indexes); SQLite persistence and event querying; SQLite-safe backup/restore; CLI inspection commands (`agent list`, `session list`, `task list`, `event list`) and `backup create/restore`. Explicitly not in Phase 2: Experience, Memory, Knowledge, Belief, Seed, Cognitive Runtime, MCP server, Claude Code/Codex adapters, Agent Skills.
 
 ### 1.3 Domain boundaries that must never collapse
 
@@ -44,10 +46,13 @@ Phase 1 creates none of these entities; it only fixes the foundation they will b
 | 4 | Behaviour on unknown config keys / versions | Strict YAML decoding rejects unknown keys; only `version: 1` is accepted; every problem is reported in one validation error naming the config file | `internal/config` |
 | 5 | §10.2 lists initial tables, but §18 assigns their entities to Phases 2–3 and defines no fields for `seed_activations`, `cognitive_transitions`, `audit_logs` | `0001_init.sql` creates only `alaya_meta` (instance id + init time). Each domain table is added by the migration of the phase that introduces its service and field semantics | `migrations/` |
 | 6 | Which migration library to use | Small in-repo embedded SQL runner with transaction per migration, SHA-256 checksums and a newer-database guard. No external migration module (see TECHNICAL_DECISIONS D8) | `internal/storage/sqlite/migrate.go` |
-| 7 | Sample config has `raw_payloads: true`, while principles say "no secret capture by default" | Defaults follow the sample. Payload capture is implemented by adapters in Phase 6 and must apply redaction/secret filtering before persisting; Phase 1 persists no external payloads. Revisit in Phase 6 | config defaults; Phase 6 |
+| 7 | Sample config has `raw_payloads: true`, while principles say "no secret capture by default" | **Review amendment:** default `capture.raw_payloads` is `false`, matching the "no secret capture by default" principle. `EventIngestionService` enforces the policy (raw provider events are only persisted when `raw_payloads: true`); adapters (Phase 6) must still apply redaction/secret filtering before supplying raw payloads | config defaults; `internal/application/lifecycle`; Phase 6 |
 | 8 | CLI list includes `alaya serve` | Not implemented or stubbed in Phase 1; arrives with the MCP server in Phase 5 | — |
 | 9 | Exit code / error surface | Any command error: non-zero exit with a single `alaya: <error>` line on stderr (no usage dump). `doctor` exits 1 if any check fails. `status` exits 0 when uninitialized and prints an explicit hint | `cmd/alaya/main.go`, `internal/cli` |
 | 10 | Where logs go | Structured `slog` logs go to **stderr**; stdout is reserved for command output so `config show`/`status` stay pipeable. Level/format come from config | `internal/logging`, `internal/cli` |
+| 11 | Strict YAML decoding versus multi-document files | **Review amendment:** any second YAML document with content is rejected (`multiple YAML documents are not supported`); a trailing empty document (final `---` and/or comments) is tolerated | `internal/config` |
+| 12 | Concurrent `init` and default config creation | Default config is written to a temp file and published atomically without clobbering (`os.Link` exclusive hard link, `O_EXCL` fallback); exactly one concurrent `init` reports `created`, the others `existing, unchanged`. Automatic concurrent-init tests cover config creation and shared instance/schema state | `internal/config.CreateNew`, `internal/cli`, `internal/cli` tests |
+| 13 | Continuous integration | GitHub Actions workflow `.github/workflows/ci.yml`: `gofmt -l .` gate, `go vet ./...`, `go test ./... -count=1`, `go build ./...`, plus CGO-free cross-compile for windows/amd64, darwin/arm64, linux/arm64 | `.github/workflows/ci.yml` |
 
 ### 1.5 Technical decisions verified before coding
 
@@ -65,7 +70,7 @@ Full rationale, licenses and rejected alternatives: [TECHNICAL_DECISIONS.md](TEC
 
 ## 2. Package Structure
 
-Actual Phase 1 tree:
+Actual tree after Phase 2:
 
 ```text
 alaya/
@@ -73,16 +78,28 @@ alaya/
 │   └── alaya/
 │       └── main.go              entry point: signal context, error/exit handling
 ├── internal/
-│   ├── app/                     composition root; owns Runtime lifecycle (open DB, close)
+│   ├── app/                     composition root; Runtime owns DB + lifecycle/backup service wiring
 │   ├── buildinfo/               version/commit/date (ldflags + VCS build info)
-│   ├── cli/                     Cobra commands: version, init, status, doctor, config show
-│   ├── config/                  config schema, precedence, path resolution, validation, template
+│   ├── cli/                     Cobra commands: version, init, status, doctor, config show,
+│   │                            agent/session/task/event list, backup create/restore
+│   ├── config/                  config schema, precedence, path resolution, validation, template, CreateNew
 │   ├── logging/                 slog logger factory (text/json, level)
+│   ├── domain/
+│   │   ├── agent/               Agent entity + validation (stdlib only)
+│   │   ├── session/             Session entity, active/ended state, validation (stdlib only)
+│   │   ├── task/                Task entity, active/completed/failed/aborted, Finish (stdlib only)
+│   │   └── event/               LifecycleEvent protocol, reliability, idempotency key derivation (stdlib only)
+│   ├── application/
+│   │   ├── lifecycle/           ports.go, ingestion.go, correlation.go, query.go
+│   │   └── backup/              backup.go: Store port + Service (Create/Restore)
 │   └── storage/
-│       └── sqlite/              connection/DSN, migrations runner, instance meta, health probes
+│       └── sqlite/              connection/DSN, migration runner, meta, health,
+│                                lifecycle_store.go (lifecycle.Store/Tx), backup.go (BackupEngine)
 ├── migrations/
 │   ├── embed.go                 //go:embed *.sql
-│   └── 0001_init.sql            alaya_meta table
+│   ├── 0001_init.sql            alaya_meta table (immutable)
+│   └── 0002_lifecycle_core.sql  agents, sessions, tasks, events + indexes
+├── .github/workflows/ci.yml     gofmt, vet, test, build, cross-compile
 ├── docs/
 │   ├── mvp-design.md            specification
 │   ├── IMPLEMENTATION_PLAN.md   this document
@@ -96,8 +113,8 @@ Planned packages, created only when their phase gives them concrete code (spec �
 
 | Package | Phase | Responsibility |
 |---|---|---|
-| `internal/domain/{agent,event,experience,memory,knowledge,belief,seed,goal,governance}` | 2–3 (belief/goal only if a workflow needs them) | Pure domain models, validation, state transitions, lifecycle event types, governance rules |
-| `internal/application/{task,context,experience,memory,knowledge,seed,evaluation}` | 2–4, 7 | Application services coordinating domain + repositories; shared by CLI and MCP |
+| `internal/domain/{experience,memory,knowledge,belief,seed,goal,governance}` | 3 (belief/goal only if a workflow needs them) | Pure domain models, validation, state transitions, governance rules |
+| `internal/application/{task,context,experience,memory,knowledge,seed,evaluation}` | 3–4, 7 | Application services coordinating domain + repositories; shared by CLI and MCP |
 | `internal/runtime/{cognitive,evolution,lifecycle}` | 3–4, 7 | Context construction/projection orchestration, learning workflow orchestration |
 | `internal/integration/{mcp,claude,codex}` | 5–6 | MCP stdio server; provider adapters normalizing events to `LifecycleEvent` |
 | `skills/alaya/SKILL.md` | 6 | Portable Agent Skill workflow guidance |
@@ -114,7 +131,7 @@ cmd/alaya ─► internal/cli ─► internal/app ─► internal/config
 internal/storage/sqlite ─► modernc.org/sqlite (driver)
 ```
 
-Target dependency rules (mandatory from Phase 2 onward):
+Dependency rules (mandatory from Phase 2 onward; Phase 2 packages follow them):
 
 ```text
 Integration (MCP, Claude, Codex) ─┐
@@ -133,12 +150,13 @@ CLI ─────────────────────────�
 - `internal/integration/{mcp,claude,codex}` depends on `internal/application` only. Provider payload parsing and task-id conventions live in adapters; the core stays provider-independent. Adapters preserve raw provider payloads and mark event reliability (`authoritative`/`observed`/`inferred`) without silently upgrading inferred events.
 - CLI and MCP are peers that call the same application services; handlers contain no business logic.
 - Governance transitions and audit records are written by application services inside the same database transaction as the state change, so every entry point enforces them.
-- Do not introduce generic repositories or interfaces per struct; interfaces only at these seams. An architecture test (Phase 2) will assert the domain import allow-list via `go list -deps`.
+- Do not introduce generic repositories or interfaces per struct; interfaces only at these seams. `internal/domain/*` imports only the standard library; `internal/application/*` defines the store ports (`lifecycle.Store`/`lifecycle.Tx`, `backup.Store`) and never imports SQLite or CLI.
+- Phase 2 dependency flow: `cli ─► app ─► application/{lifecycle,backup} ─► domain`; `cli/app ─► storage/sqlite ─► application/{lifecycle,backup}` (SQLite implements the ports and returns domain types). CLI handlers stay thin and call the same application services future MCP tools will use.
 
 ## 4. SQLite Strategy
 
 - **Driver:** `modernc.org/sqlite` (pure Go, no CGO). Driver name: `sqlite`. Keeps one executable per platform (Windows/macOS/Linux) without a C toolchain.
-- **Connection setup** (`internal/storage/sqlite/sqlite.go`): DSN is built with `net/url` (paths with spaces/# are escaped) and sets per-connection pragmas: `busy_timeout(<ms from config>)`, `foreign_keys(1)`, `journal_mode(WAL)`, `synchronous(NORMAL)`, plus `_txlock=immediate` so transactions take the write lock at `BEGIN` and respect `busy_timeout` across processes.
+- **Connection setup** (`internal/storage/sqlite/sqlite.go`): DSN is built with `net/url` (paths with spaces/# are escaped) and sets per-connection pragmas: `busy_timeout(<ms from config>)`, `foreign_keys(1)`, `journal_mode(WAL)`, `synchronous(NORMAL)`, plus `_txlock=immediate` so transactions take the write lock at `BEGIN` and respect `busy_timeout` across processes. Opening retries `SQLITE_BUSY`/`SQLITE_LOCKED` during connection setup with bounded backoff up to `busy_timeout` (context-aware, fresh connection per attempt), because concurrent first-time WAL initialization can return busy without invoking the busy handler.
 - **Pool:** one open connection per process (`SetMaxOpenConns(1)`). Each CLI invocation / MCP stdio process owns its handle; cross-process contention (e.g. CLI while an agent's MCP process runs) is handled by WAL + `busy_timeout` + immediate transactions.
 - **No accidental creation:** opening an existing database uses URI `mode=rw` and returns `ErrNotExist` if the file is missing; only `alaya init` uses `mode=rwc`. `status`/`doctor` never create a database.
 - **Migrations:** SQL files in `migrations/NNNN_name.sql`, embedded in the binary. Runner records `schema_migrations(version, name, checksum, applied_at)`.
@@ -146,9 +164,9 @@ CLI ─────────────────────────�
   - After acquiring the write lock, the runner re-checks the version row, so concurrent `init` invocations are safe (second one skips or verifies checksum).
   - Released migrations are immutable: checksum mismatch is a hard error. A database newer than the binary is rejected with an upgrade hint.
   - No down migrations in Phase 1: recovery is fix-forward with a new migration or restore from backup. A multi-statement file is executed in one transaction.
-- **Schema conventions:** UUIDv4 `TEXT` primary keys; UTC RFC3339Nano `TEXT` timestamps; relational columns for core fields; JSON in `TEXT` columns for payloads/metadata/list-of-references. Foreign keys are declared where the referenced row is guaranteed to exist; `events` correlation columns (agent/session/task) are deliberately not FK-enforced because events may arrive before entities are materialized or with partial lifecycle info (§7.1) — revisit in Phase 2.
-- **Migration roadmap:** `0001_init.sql` → `alaya_meta`. Phase 2 migration → `agents`, `sessions`, `tasks`, `events` (idempotency unique key). Phase 3 migrations → `experiences`, `memories`, `knowledge`, `seeds`, `seed_activations`, `proposals`, `cognitive_transitions`, `audit_logs`; `beliefs` only if a concrete workflow needs it. FTS5 indexes are added with memory/knowledge search in Phase 4 and are treated as rebuildable derived data.
-- **Backup/recovery:** `alaya backup create` / `restore <file>` and integrity verification are scheduled into Phase 2 (before real cognitive data starts accumulating). Restore must be explicit and verified.
+- **Schema conventions:** UUIDv4 `TEXT` primary keys (explicit provider task IDs are stored verbatim); UTC `TEXT` timestamps. Lifecycle timestamps use a fixed-width layout (`2006-01-02T15:04:05.000000000Z`) so SQLite string ordering matches chronological ordering; `alaya_meta`/migration timestamps keep `RFC3339Nano`. Relational columns for core fields; JSON in `TEXT` columns for payloads/raw events/metadata. **Phase 2 revision:** foreign keys are enforced for `events.agent_id/session_id/task_id`, `sessions.agent_id` and `tasks.agent_id/session_id` (nullable where partial lifecycle info has no session/task) because `EventIngestionService` materializes the agent, session and task in the same transaction before inserting the event.
+- **Migration roadmap:** `0001_init.sql` → `alaya_meta` (unchanged, checksum-verified). `0002_lifecycle_core.sql` → `agents`, `sessions`, `tasks`, `events` with CHECK constraints on status/reliability, `events.idempotency_key UNIQUE`, and indexes for event/task/session/agent/type/correlation lookups and active task per session. Phase 3 migrations → `experiences`, `memories`, `knowledge`, `seeds`, `seed_activations`, `proposals`, `cognitive_transitions`, `audit_logs`; `beliefs` only if a concrete workflow needs it. FTS5 indexes are added with memory/knowledge search in Phase 4 and are treated as rebuildable derived data.
+- **Backup/recovery:** implemented in Phase 2 (see §10 and TECHNICAL_DECISIONS D20). `alaya backup create` writes a `VACUUM INTO` snapshot into `<data directory>/backups/` and verifies it read-only (integrity, foreign keys, migration status). `alaya backup restore <file>` validates the source read-only, refuses silent overwrite (`--replace` required when the target exists), copies the backup to a staged file next to the target, applies pending migrations there, folds WAL back to a single-file delete-journal database, verifies the staged copy, removes stale `-wal`/`-shm` sidecars, installs atomically and verifies the restored database again. Failures before installation leave the existing database untouched; restore is a maintenance operation (other processes must not hold the database open).
 
 ## 5. MCP Integration Strategy
 
@@ -163,7 +181,7 @@ CLI ─────────────────────────�
 | Phase | Scope | Acceptance gate | Status |
 |---|---|---|---|
 | **1 — Project Foundation** | Go module, config, logging, CLI, SQLite connection, migration framework, `version`/`init`/`status`/`doctor`/`config show`, tests, docs | `init` works & is repeatable; `status` reports DB state; migrations apply; clean startup/shutdown; required toolchain commands pass | **Done** |
-| **2 — Core Domain & Lifecycle Protocol** | `domain/{agent,event}` + session/task; `LifecycleEvent` protocol types; `EventIngestionService`; idempotency via DB uniqueness; correlation rules §7.5; migration `0002`; repositories; backup/restore + integrity checks; CLI `event list` | Simulated events from two providers normalize; duplicates are safely rejected; raw payloads preserved; session/task links traceable; backup/restore tested | Next |
+| **2 — Core Domain & Lifecycle Protocol** | `domain/{agent,event,session,task}`; `LifecycleEvent` protocol types; `EventIngestionService`; idempotency via DB uniqueness; correlation rules §7.5; migration `0002`; repositories; backup/restore + integrity checks; CLI `agent/session/task/event list` + `backup create/restore` | Simulated events from two providers normalize; duplicates are safely rejected; raw payloads preserved; session/task links traceable; backup/restore tested | **Done** |
 | **3 — Cognitive State** | Experience, Memory, Knowledge, Seed, Proposal domain + persistence; provenance links; `cognitive_transitions`/`audit_logs`; CLI `proposal list/approve/reject`, `seed list/inspect` | Experiences reference source events; memories reference experiences; knowledge references evidence; Seed candidates reviewable; proposal ≠ adoption | Planned |
 | **4 — Cognitive Runtime** | Retrieval (exact id/tag, FTS5, metadata filters, applicability filters), relevance ranking, context projection, limits, Seed activation recording | Relevant context retrieved with provenance; irrelevant records excluded; activation recorded independently from Memory retrieval; context limits enforced | Planned |
 | **5 — MCP Server** | go-sdk stdio server, seven tools, structured inputs/outputs, error handling, integration tests | External MCP client retrieves context, submits events/experiences/proposals, searches memory/knowledge/seeds | Planned |
@@ -174,9 +192,9 @@ Every phase must leave the repository buildable and testable.
 
 ## 7. Testing Strategy
 
-- **Unit tests:** config defaults/precedence/path resolution/validation/template round-trip; logging level/format behavior; migration file parsing and checksum calculation. Later: domain validation/state transitions, proposal adoption rules, Seed lifecycle, context ranking, governance constraints.
-- **SQLite integration tests (real SQLite on `t.TempDir()` files, no mocks):** DSN pragmas (WAL, foreign_keys, busy_timeout, synchronous), real FK enforcement, special characters in database path, missing-file non-creation, migration apply/idempotency/status-without-mutation/checksum immutability/newer-DB rejection/rollback on bad multi-statement migration, instance meta idempotency, Inspect and integrity_check.
-- **CLI integration tests:** build the real command tree with injected writers, environment lookup and home/config hooks; every test runs in a `t.TempDir()` sandbox with `--home` or `ALAYA_HOME` so the real user profile is never touched. Covers full init → status → doctor → config show lifecycle, repeated init preserving config, invalid config errors, env/flag precedence, pending-migration detection, cancelled context.
+- **Unit tests:** config defaults/precedence/path resolution/validation/template round-trip/multi-document rejection/concurrent exclusive creation; logging level/format behavior; migration file parsing and checksum calculation; domain validation/normalization/state transitions for agent, session, task and lifecycle event (including unknown event types, reliability levels and idempotency-key derivation). Later: proposal adoption rules, Seed lifecycle, context ranking, governance constraints.
+- **SQLite integration tests (real SQLite on `t.TempDir()` files, no mocks):** DSN pragmas (WAL, foreign_keys, busy_timeout, synchronous), real FK enforcement, special characters in database path, missing-file non-creation, migration apply/idempotency/status-without-mutation/checksum immutability/newer-DB rejection/rollback on bad multi-statement migration, instance meta idempotency, Inspect and integrity_check; Phase 2 adds migration upgrade 0001 → 0002 preserving data/checksum, schema CHECK/UNIQUE constraints, lifecycle store round trips, idempotent event ingestion, duplicate/conflict handling, correlation priority (explicit task → correlation ID → active session task → new task), inferred marking, session-scoped events, rollback on task/session/agent conflicts and ambiguous correlation, concurrent ingestion on one and multiple connections, query filters/limits, backup create/restore (including explicit replace refusal, migration upgrade during restore, invalid/foreign/newer/corrupt source rejection without touching the target, and verified restored data).
+- **CLI integration tests:** build the real command tree with injected writers, environment lookup and home/config hooks; every test runs in a `t.TempDir()` sandbox with `--home` or `ALAYA_HOME` so the real user profile is never touched. Covers full init → status → doctor → config show lifecycle, repeated init preserving config, concurrent init creating config exactly once, invalid config errors, env/flag precedence, pending-migration detection, cancelled context; Phase 2 adds `agent/session/task/event list` (filters, JSON, empty results, uninitialized/pending-schema errors) and `backup create` / `backup restore` (no-replace refusal, replace, fresh location, invalid backup).
 - **Phase 5–7 additions:** MCP tool tests via the official SDK client over an in-memory/stdio transport; adapter fixture tests for provider payload normalization; end-to-end Task A → learning → Task B acceptance test using a temp data dir; architecture test asserting `internal/domain` imports only allowed packages.
 - **Per-phase gate:** `go fmt ./...`, `go vet ./...`, `go test ./...`, `go build ./...` all clean.
 
@@ -190,7 +208,7 @@ Every phase must leave the repository buildable and testable.
 6. **Causal overclaiming.** Task success after activation does not prove contribution. Mitigation: record activation separately from contribution, store evidence and whether a comparison exists, keep wording conservative.
 7. **Privacy.** Local-only storage, no auto-upload, capture flags, no secret capture defaults, adapters must redact before persisting payloads; logs/status never print payload contents.
 8. **Default directory collisions on Unix.** `~/.alaya` is the spec default; on this workstation a pre-existing `~/.alaya` belongs to an unrelated application (Windows default `%AppData%\alaya` avoids it). Documented; `--home`/`ALAYA_HOME` relocate everything.
-9. **Backup/restore not yet available.** Must land in Phase 2 before data worth keeping is stored.
+9. **Backup/restore operational constraints.** Implemented in Phase 2 with verification and staged install (see §4, D20). Remaining limits: restore is not coordinated with other running ALAYA processes holding the database open (documented as a maintenance operation), there is no point-in-time WAL archiving or automatic retention/rotation yet, and backups are local files on the same disk.
 10. **Go 1.26 requirement.** modernc v1.64.0 requires Go ≥ 1.26.0; documented in README, toolchain auto-download works.
 
 ## 9. Phase 1 Scope and Verification
@@ -208,4 +226,22 @@ Delivered:
 
 Verification actually run on 2026-12-18: `gofmt -l .` clean, `go vet ./...`, `go test ./...` (42 passing test cases), `go build ./...`, cross-compile builds for linux/amd64 and darwin/arm64 (`CGO_ENABLED=0`); manual CLI runs in temp directories covering `version`, `init` (twice), `status`, `doctor` (initialized, uninitialized, pending migration), `config show`, default `%AppData%` resolution with redirected `APPDATA`, and three concurrent `init` processes. macOS/Linux runtime behavior was not exercised.
 
-Explicitly not in Phase 1: domain entities, event protocol, context runtime, MCP server/`serve`, skills, Claude/Codex adapters, proposals, backup/restore, vector search, web UI, daemon.   
+Explicitly not in Phase 1: domain entities, event protocol, context runtime, MCP server/`serve`, skills, Claude/Codex adapters, proposals, backup/restore, vector search, web UI, daemon.
+
+## 10. Phase 2 Scope and Verification
+
+Delivered:
+
+- **Review amendments (Part A):** strict YAML rejects any second document with content while tolerating a trailing empty document; default `capture.raw_payloads` is `false`; `config.CreateNew` publishes the default config atomically without clobbering and `init` reports exactly one `created` under concurrency; GitHub Actions CI added.
+- **Domain (`internal/domain/*`, stdlib only):** `agent.Agent`, `session.Session` (active/ended, `Start`/`End`), `task.Task` (active/completed/failed/aborted, `Finish` preserving the first terminal state), `event.LifecycleEvent` (ID, protocol version `1`, provider, adapter, agent/session/task IDs, event type, occurred/observed timestamps, payload, raw event, correlation ID, idempotency key, reliability authoritative/observed/inferred; unknown event types accepted and preserved; `Normalize` to UTC and `{}` payload; `ComputeIdempotencyKey`; `SessionScoped`).
+- **Application (`internal/application/lifecycle`):** persistence ports `Store`/`Tx`; `IngestionService` (validation, defaults, normalization, raw-payload capture policy from `capture.raw_payloads`, derived or supplied idempotency key, transactional persistence, duplicate-as-result, explicit conflict errors, correlation); `QueryService` (agents/sessions/tasks/events with filters, limits 50 default/1000 max, empty slices).
+- **Correlation:** priority explicit task ID → correlation ID → active task in same session → new task; rules 3/4 mark inferred; session-scoped events without explicit task/correlation stay unassigned; event metadata records `alaya.correlation.basis` and `alaya.association.reliability`; source reliability is never upgraded or downgraded; existing tasks are never merged across agents/sessions; ambiguous correlation IDs error.
+- **Storage (`internal/storage/sqlite`):** migration `0002_lifecycle_core.sql` (`0001_init.sql` unchanged); `LifecycleStore` implementing `lifecycle.Store`/`Tx` with fixed-width UTC timestamps, JSON metadata, nullable session/task/raw event, SQLite unique-constraint mapping to lifecycle sentinel errors; `BackupEngine` implementing `backup.Store` (`VACUUM INTO`, read-only `mode=ro` verification, staged restore with pending migrations and `journal_mode=DELETE`, atomic install).
+- **Application backup (`internal/application/backup`):** `Service.Create` (snapshot naming, verification, cleanup on failure) and `Service.Restore` (explicit replace, target path handling).
+- **CLI:** thin `agent list`, `session list`, `task list`, `event list` (filters, `--json`), `backup create`, `backup restore <file> [--replace]`; commands fail explicitly when ALAYA is uninitialized or migrations are pending.
+- **Tests:** domain unit tests; lifecycle integration tests on real SQLite covering validation, normalization, unknown event types, reliability, idempotency/duplicates/conflicts, correlation priority, inferred marking, rollback, ambiguous correlation, concurrent ingestion (shared and separate connections), queries/filters; migration upgrade and schema constraint tests; backup/restore integration tests (incl. old-schema upgrade during restore and invalid/foreign/newer/corrupt sources); CLI tests incl. concurrent init and backup/restore flows.
+
+Verification actually run on 2026-12-18: `gofmt -l .` clean, `go vet ./...`, `go test ./... -count=1`, `go build ./...`; test counts and cross-build results are reported in the Phase 2 completion report. Runtime behavior was exercised on Windows only; macOS/Linux runtime was not executed.
+
+Unresolved / deferred: no `alaya event ingest` CLI or MCP server in Phase 2 (ingestion is exposed through `internal/application/lifecycle` and `app.Runtime.EventIngestion` for adapters/MCP in later phases); raw event capture is only what the caller supplies (`capture.raw_payloads` enforcement/redaction happens in adapters in Phase 6); restore assumes no other process holds the database open; backup retention/rotation is manual; all later-phase entities and integrations (Experience, Memory, Knowledge, Belief, Seed, Cognitive Runtime, MCP, adapters, skills) remain out of scope.
+

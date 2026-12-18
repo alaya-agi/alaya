@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -44,8 +45,8 @@ func TestDefault(t *testing.T) {
 	if cfg.Runtime.MaxContextItems != 20 || cfg.Runtime.MaxContextTokens != 8000 {
 		t.Errorf("Runtime = %+v", cfg.Runtime)
 	}
-	if !cfg.Capture.Events || cfg.Capture.ToolDetails || !cfg.Capture.RawPayloads || cfg.Capture.RetentionDays != 0 {
-		t.Errorf("Capture = %+v", cfg.Capture)
+	if !cfg.Capture.Events || cfg.Capture.ToolDetails || cfg.Capture.RawPayloads || cfg.Capture.RetentionDays != 0 {
+		t.Errorf("Capture = %+v (raw_payloads must default to false)", cfg.Capture)
 	}
 	if !cfg.Governance.RequireSeedApproval || cfg.Governance.RequireKnowledgeReview {
 		t.Errorf("Governance = %+v", cfg.Governance)
@@ -122,7 +123,7 @@ func TestLoadFromFileResolvesPaths(t *testing.T) {
 		"  max_context_tokens: 1000",
 		"capture:",
 		"  tool_details: true",
-		"  raw_payloads: false",
+		"  raw_payloads: true",
 		"  retention_days: 30",
 		"governance:",
 		"  require_seed_approval: false",
@@ -150,7 +151,7 @@ func TestLoadFromFileResolvesPaths(t *testing.T) {
 	if cfg.Runtime.MaxContextItems != 5 || cfg.Runtime.MaxContextTokens != 1000 {
 		t.Errorf("runtime = %+v", cfg.Runtime)
 	}
-	if !cfg.Capture.ToolDetails || cfg.Capture.RawPayloads || cfg.Capture.RetentionDays != 30 {
+	if !cfg.Capture.ToolDetails || !cfg.Capture.RawPayloads || cfg.Capture.RetentionDays != 30 {
 		t.Errorf("capture = %+v", cfg.Capture)
 	}
 	if cfg.Governance.RequireSeedApproval {
@@ -323,6 +324,8 @@ func TestValidationErrors(t *testing.T) {
 		{"context tokens", "version: 1\nruntime:\n  max_context_tokens: -1\n", "runtime.max_context_tokens"},
 		{"unknown key", "version: 1\nbogus: 1\n", "bogus"},
 		{"malformed", "version: [1\n", "parse yaml"},
+		{"multiple documents", "version: 1\n---\nlogging:\n  level: debug\n", "multiple YAML documents"},
+		{"second document malformed", "version: 1\n---\n[unterminated\n", "parse yaml"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -425,5 +428,135 @@ func TestDefaultDataDirErrors(t *testing.T) {
 	empty := func() (string, error) { return "", nil }
 	if _, err := DefaultDataDir("windows", nil, empty); err == nil {
 		t.Error("expected error for empty config dir")
+	}
+}
+
+func TestYAMLDocumentBoundary(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	homeFn, configFn := fakeDirs(home, t.TempDir())
+
+	cfgPath := filepath.Join(home, ".alaya", "config.yaml")
+	writeTestConfig(t, cfgPath, "version: 1\n---\n")
+	loaded, err := Load(LoadOptions{LookupEnv: noEnv, GOOS: "linux", UserHomeDir: homeFn, UserConfigDir: configFn})
+	if err != nil {
+		t.Fatalf("trailing document separator should be tolerated: %v", err)
+	}
+	if loaded.Config.Version != 1 {
+		t.Errorf("version = %d, want 1", loaded.Config.Version)
+	}
+
+	writeTestConfig(t, cfgPath, "version: 1\n---\n# comment only\n")
+	loaded, err = Load(LoadOptions{LookupEnv: noEnv, GOOS: "linux", UserHomeDir: homeFn, UserConfigDir: configFn})
+	if err != nil {
+		t.Fatalf("empty trailing document should be tolerated: %v", err)
+	}
+	if loaded.Config.Version != 1 {
+		t.Errorf("version = %d, want 1", loaded.Config.Version)
+	}
+
+	writeTestConfig(t, cfgPath, "version: 1\n---\nversion: 1\n")
+	if _, err := Load(LoadOptions{LookupEnv: noEnv, GOOS: "linux", UserHomeDir: homeFn, UserConfigDir: configFn}); err == nil || !strings.Contains(err.Error(), "multiple YAML documents") {
+		t.Errorf("second document error = %v, want multiple YAML documents", err)
+	}
+}
+
+func TestCreateNewIsExclusiveAndAtomic(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "nested", "config.yaml")
+	cfg := Default()
+	cfg.Data.Directory = filepath.Join(dir, "data")
+	cfg.Storage.Path = "alaya.db"
+	cfg.Logging.Level = "debug"
+
+	created, err := CreateNew(path, cfg)
+	if err != nil || !created {
+		t.Fatalf("first CreateNew = created %v, err %v; want created true", created, err)
+	}
+	first, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if !strings.HasPrefix(string(first), "# ALAYA configuration") {
+		t.Errorf("missing header: %q", first[:40])
+	}
+	var decoded Config
+	if err := decodeStrict(first, &decoded); err != nil {
+		t.Fatalf("created config is not valid: %v", err)
+	}
+	if decoded.Logging.Level != "debug" || decoded.Storage.Path != "alaya.db" {
+		t.Errorf("decoded = %+v", decoded)
+	}
+
+	other := Default()
+	other.Data.Directory = filepath.Join(dir, "other")
+	created, err = CreateNew(path, other)
+	if err != nil || created {
+		t.Fatalf("second CreateNew = created %v, err %v; want created false, nil", created, err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read after: %v", err)
+	}
+	if string(after) != string(first) {
+		t.Error("CreateNew overwrote an existing config")
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatalf("readdir: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "config.yaml" {
+		t.Errorf("leftover temp files in config dir: %v", entries)
+	}
+}
+
+func TestCreateNewConcurrent(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	cfg := Default()
+	cfg.Data.Directory = filepath.Join(dir, "data")
+
+	const workers = 8
+	var wg sync.WaitGroup
+	results := make([]bool, workers)
+	errs := make([]error, workers)
+	start := make(chan struct{})
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			results[i], errs[i] = CreateNew(path, cfg)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	createdCount := 0
+	for i := 0; i < workers; i++ {
+		if errs[i] != nil {
+			t.Errorf("worker %d: %v", i, errs[i])
+		}
+		if results[i] {
+			createdCount++
+		}
+	}
+	if createdCount != 1 {
+		t.Errorf("created count = %d, want exactly 1", createdCount)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	var decoded Config
+	if err := decodeStrict(raw, &decoded); err != nil {
+		t.Fatalf("config corrupted by concurrent creation: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("readdir: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Errorf("leftover temp files: %v", entries)
 	}
 }

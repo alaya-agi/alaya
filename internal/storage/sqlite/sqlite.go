@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite" // registers the pure-Go "sqlite" database/sql driver
+	sqliteDriver "modernc.org/sqlite" // registers the pure-Go "sqlite" database/sql driver
 )
 
 // DriverName is the database/sql driver registered by modernc.org/sqlite.
@@ -107,17 +107,56 @@ func Open(ctx context.Context, opts Options) (*sql.DB, error) {
 		}
 	}
 
-	db, err := sql.Open(DriverName, DSN(abs, opts.BusyTimeout, opts.Create))
-	if err != nil {
-		return nil, fmt.Errorf("sqlite: open %s: %w", abs, err)
-	}
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	db.SetConnMaxLifetime(0)
+	dsn := DSN(abs, opts.BusyTimeout, opts.Create)
+	deadline := time.Now().Add(opts.BusyTimeout)
+	backoff := 10 * time.Millisecond
+	const maxBackoff = 200 * time.Millisecond
+	for {
+		db, err := sql.Open(DriverName, dsn)
+		if err != nil {
+			return nil, fmt.Errorf("sqlite: open %s: %w", abs, err)
+		}
+		db.SetMaxOpenConns(1)
+		db.SetMaxIdleConns(1)
+		db.SetConnMaxLifetime(0)
 
-	if err := db.PingContext(ctx); err != nil {
+		pingErr := db.PingContext(ctx)
+		if pingErr == nil {
+			return db, nil
+		}
 		_ = db.Close()
-		return nil, fmt.Errorf("sqlite: connect to %s: %w", abs, err)
+		// Switching a fresh database to WAL in the connection pragmas needs a
+		// brief exclusive lock that SQLite can report as SQLITE_BUSY without
+		// consulting the busy handler when several processes open the file at
+		// the same time. Retry within the configured busy timeout so
+		// concurrent init/status commands serialize instead of failing.
+		if opts.BusyTimeout <= 0 || !isBusyError(pingErr) || !time.Now().Before(deadline) {
+			return nil, fmt.Errorf("sqlite: connect to %s: %w", abs, pingErr)
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, fmt.Errorf("sqlite: connect to %s: %w", abs, ctx.Err())
+		case <-timer.C:
+		}
+		if backoff < maxBackoff {
+			backoff *= 2
+			if backoff > maxBackoff {
+				backoff = maxBackoff
+			}
+		}
 	}
-	return db, nil
+}
+
+// isBusyError reports whether err is SQLITE_BUSY or SQLITE_LOCKED.
+func isBusyError(err error) bool {
+	var sqliteErr *sqliteDriver.Error
+	if errors.As(err, &sqliteErr) {
+		switch sqliteErr.Code() & 0xff {
+		case 5, 6: // SQLITE_BUSY, SQLITE_LOCKED
+			return true
+		}
+	}
+	return false
 }

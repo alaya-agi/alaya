@@ -2,7 +2,7 @@
 
 **The cognitive layer for AI Agents.** ALAYA is a local-first cognitive architecture that helps existing AI Agents accumulate experiences, organize knowledge, form governed cognitive dispositions (Seeds), and carry useful context across sessions and tasks.
 
-> Status: **Phase 1 — Project Foundation** is implemented (local initialization, configuration, structured logging, SQLite persistence, versioned migrations, CLI health/diagnostics). Domain model, lifecycle event protocol, cognitive runtime, MCP server and agent adapters follow the phased roadmap in [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md).
+> Status: **Phase 2 — Core Domain & Lifecycle Event Protocol** is implemented on top of the Phase 1 foundation: Agent, Session, Task and Event domain models, the provider-independent `LifecycleEvent` protocol, idempotent event ingestion with session/task correlation, SQLite persistence (migration `0002`), database backup/restore and CLI inspection commands. Cognitive runtime, MCP server and agent adapters follow the phased roadmap in [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md).
 >
 > Full product and technical specification: [`docs/mvp-design.md`](docs/mvp-design.md).
 
@@ -41,11 +41,20 @@ Make sure `$(go env GOPATH)/bin` is on your `PATH` (on Windows, `%USERPROFILE%\g
 ## Quick Start
 
 ```bash
-alaya version      # build information
-alaya init         # create data directory, config.yaml, SQLite DB and apply migrations
-alaya status       # runtime, config and database status
-alaya doctor       # environment, file, SQLite and migration health checks
-alaya config show  # effective configuration after defaults and overrides
+alaya version        # build information
+alaya init           # create data directory, config.yaml, SQLite DB and apply migrations
+alaya status         # runtime, config and database status
+alaya doctor         # environment, file, SQLite and migration health checks
+alaya config show    # effective configuration after defaults and overrides
+
+alaya agent list     # agents materialized from lifecycle events
+alaya session list   # sessions
+alaya task list      # tasks (correlated from events)
+alaya event list     # lifecycle events, most recent first
+
+alaya backup create                  # consistent SQLite snapshot in <data dir>/backups/
+alaya backup restore <file>          # restore into a missing database
+alaya backup restore <file> --replace  # explicitly overwrite an existing database
 ```
 
 Example (Windows, abbreviated):
@@ -56,7 +65,7 @@ ALAYA initialized
   data directory: C:\Users\me\AppData\Roaming\alaya
   config file:    C:\Users\me\AppData\Roaming\alaya\config.yaml (created)
   database:       C:\Users\me\AppData\Roaming\alaya\alaya.db
-  schema:         version 1 (applied 1)
+  schema:         version 2 (applied 2)
   instance id:    5c2c2a7e-...
   initialized at: 2026-12-18T08:30:37Z
 
@@ -65,36 +74,56 @@ ALAYA status
   version:        0.1.0
   data directory: C:\Users\me\AppData\Roaming\alaya (default)
   config file:    C:\Users\me\AppData\Roaming\alaya\config.yaml (default, loaded)
-  database:       C:\Users\me\AppData\Roaming\alaya\alaya.db (ok, 16.0 KiB)
+  database:       C:\Users\me\AppData\Roaming\alaya\alaya.db (ok, 32.0 KiB)
   sqlite:         3.54.1 (journal: wal, foreign keys: on)
-  schema:         version 1 (up to date)
+  schema:         version 2 (up to date)
   instance:       5c2c2a7e-... (initialized 2026-12-18T08:30:37Z)
 
 > alaya doctor
 [ OK ] config: loaded C:\Users\me\AppData\Roaming\alaya\config.yaml
 [ OK ] runtime: windows/amd64, go1.26.0
 [ OK ] data directory: C:\Users\me\AppData\Roaming\alaya is writable
-[ OK ] database: connected to C:\Users\me\AppData\Roaming\alaya\alaya.db (SQLite 3.54.1, 16.0 KiB)
+[ OK ] database: connected to C:\Users\me\AppData\Roaming\alaya\alaya.db (SQLite 3.54.1, 32.0 KiB)
 [ OK ] foreign keys: enforced on this connection
 [ OK ] journal mode: wal
 [ OK ] referential integrity: no foreign key violations
 [ OK ] integrity: ok
-[ OK ] migrations: schema version 1, up to date
+[ OK ] migrations: schema version 2, up to date
 
 doctor: 9 ok, 0 warning(s), 0 failed
+
+> alaya event list --limit 2
+ID                                    TYPE              AGENT    SESSION    TASK                                  RELIABILITY    OCCURRED_AT
+0f5c0e1c-...                          prompt.submitted  agent-1  session-1  6a1f...                                observed       2026-02-01T10:02:00Z
+...                                   task.started      agent-1  session-1  6a1f...                                observed       2026-02-01T10:01:00Z
+
+> alaya backup create
+Backup created
+  file:           C:\Users\me\AppData\Roaming\alaya\backups\alaya-20260201T100500Z-1a2b3c4d.db
+  schema version: 2 (up to date)
+  size:           32.0 KiB
+  integrity:      ok
 ```
 
 Structured logs (slog, `level=INFO ...`) are written to **stderr**; command results go to **stdout**, so output can be piped safely.
 
-## Commands (Phase 1)
+## Commands
 
 | Command | Purpose |
 |---|---|
 | `alaya version` | Print version, commit, build date and Go version |
-| `alaya init` | Create data layout (`logs/`, `backups/`, `skills/`), write `config.yaml` if absent, create the SQLite database and apply pending migrations. Safe to repeat: existing config and data are kept |
+| `alaya init` | Create data layout (`logs/`, `backups/`, `skills/`), write `config.yaml` if absent, create the SQLite database and apply pending migrations. Safe to repeat and concurrent-safe: existing config and data are kept |
 | `alaya status` | Show config source, database state, SQLite settings and schema version. On an uninitialized data directory prints a hint and exits 0 |
 | `alaya doctor` | Run checks: config, runtime, data directory writability, DB connection, foreign keys, journal mode, FK violations, `PRAGMA integrity_check`, migration state. Exits non-zero if any check fails |
 | `alaya config show` | Print the effective configuration (defaults + file + overrides resolved to absolute paths) as YAML with source comments |
+| `alaya agent list [--limit N] [--json]` | List agents materialized from events (oldest first) |
+| `alaya session list [--agent ID] [--limit N] [--json]` | List sessions (most recent first) |
+| `alaya task list [--agent ID] [--session ID] [--status STATUS] [--limit N] [--json]` | List correlated tasks; status ∈ active, completed, failed, aborted |
+| `alaya event list [--agent ID] [--session ID] [--task ID] [--type TYPE] [--correlation ID] [--limit N] [--json]` | List lifecycle events, most recent occurrence first |
+| `alaya backup create` | Write a consistent `VACUUM INTO` snapshot to `<data directory>/backups/alaya-<UTC timestamp>-<short id>.db` and verify it read-only |
+| `alaya backup restore <file> [--replace]` | Validate the backup, apply pending migrations to a staged copy, install it atomically and verify the restored database. Never overwrites an existing database without `--replace` |
+
+All inspection commands and `backup create` require an initialized database at the current schema version; otherwise they fail with an explicit hint to run `alaya init`.
 
 Global flags (before the subcommand):
 
@@ -103,7 +132,22 @@ alaya --home /path/to/data init     # override the data directory
 alaya --config /path/to/config.yaml status
 ```
 
-`alaya serve` (MCP server) and domain commands (`event list`, `memory search`, `seed list`, `proposal ...`, `backup ...`) arrive with later phases.
+`alaya serve` (MCP server) and cognitive commands (`memory search`, `seed list`, `proposal ...`) arrive with later phases.
+
+## Lifecycle Events (Phase 2)
+
+- **Domain:** `Agent`, `Session`, `Task` and `Event` live in `internal/domain/{agent,session,task,event}` and depend only on the Go standard library.
+- **Protocol:** `LifecycleEvent` carries event ID, protocol version (`1`), source provider, adapter identity, agent ID, session ID, task ID, event type, occurrence timestamp, observation timestamp, normalized JSON payload, raw provider event, correlation ID, idempotency key and reliability (`authoritative`, `observed`, `inferred`). Unknown event types are accepted and preserved verbatim.
+- **Ingestion:** `EventIngestionService` validates required fields, normalizes timestamps to UTC (and an absent payload to `{}`), applies the raw-payload capture policy, correlates the event, and persists agent/session/task/event in one transaction. The normalized payload is always stored; the raw provider event is only retained when `capture.raw_payloads` is enabled (default `false`).
+- **Idempotency:** callers may provide an idempotency key (≤ 512 characters); otherwise a deterministic SHA-256 key is derived from provider, adapter, agent, session, task, event type, occurrence time (UTC), correlation ID and payload — deliberately excluding event ID, observation time, reliability, metadata and raw provider event. `events.idempotency_key` is `UNIQUE`, so concurrent writers are arbitrated by the database. A duplicate returns the previously stored event with `Duplicate=true`; reusing an event ID for different content is an explicit conflict error.
+- **Task correlation priority:** (1) explicit task ID → (2) correlation ID → (3) existing active task in the same session → (4) create a new task. Associations from rules 3 and 4 are marked inferred in the event metadata (`alaya.correlation.basis`, `alaya.association.reliability`); explicit IDs are explicit associations. Session-scoped events (`session.started`, `session.ended`) without an explicit task or correlation ID stay task-less. Conflicting task/session/agent ownership or a correlation ID mapping to multiple tasks is an error and rolls back — unrelated tasks are never merged.
+- **CLI inspection:** `agent list`, `session list`, `task list`, `event list` reuse the application query service and support `--json`.
+
+## Backup and Restore
+
+- `alaya backup create` uses SQLite's `VACUUM INTO`, producing a consistent single-file snapshot even while the database is open, then verifies it read-only (`PRAGMA integrity_check`, `PRAGMA foreign_key_check`, migration status).
+- `alaya backup restore <file>` first verifies the backup read-only and refuses to overwrite an existing database unless `--replace` is passed. Pending migrations are applied to a staged copy in the target directory, the staged database is verified, stale `-wal`/`-shm` files are removed, and the verified file is installed atomically. Failures before installation leave the existing database untouched. The restored database is verified again before success is reported.
+- Restore is a maintenance operation: stop other ALAYA processes that have the database open before replacing it.
 
 ## Configuration
 
@@ -128,7 +172,7 @@ runtime:
 capture:
   events: true
   tool_details: false
-  raw_payloads: true
+  raw_payloads: false
   retention_days: 0            # 0 = no automatic deletion
 governance:
   require_seed_approval: true
@@ -144,8 +188,8 @@ Resolution rules:
 - **Config file:** `--config` > `ALAYA_CONFIG` > `<data directory>/config.yaml`.
 - **Everything else:** config file > built-in defaults.
 - `~` expands to your home directory. Relative `data.directory` resolves against the config file's directory; relative `storage.path` resolves against the data directory.
-- Unknown keys, unsupported versions or invalid values are rejected with an explicit error naming the config file and every problem found.
-- `alaya init` never overwrites an existing config file.
+- Unknown keys, unsupported versions, invalid values or **multiple YAML documents** are rejected with an explicit error naming the config file and every problem found (a trailing empty document such as a final `---` is tolerated).
+- `alaya init` never overwrites an existing config file, even when several `init` processes run concurrently: the default config is published atomically and exactly one process reports it as created.
 
 Data directory layout:
 
@@ -153,8 +197,8 @@ Data directory layout:
 <data directory>/
 ├── config.yaml
 ├── alaya.db          (+ SQLite -wal / -shm files while open)
+├── backups/          alaya-<timestamp>-<id>.db snapshots
 ├── logs/
-├── backups/
 └── skills/
 ```
 
@@ -167,23 +211,29 @@ go test ./...
 go build ./...
 ```
 
-Tests never touch your real profile: config/CLI tests inject temp home/config directories and every CLI test passes `--home` (or `ALAYA_HOME`) pointing into `t.TempDir()`. SQLite tests run against real database files in temp directories (no mocks).
+GitHub Actions CI (`.github/workflows/ci.yml`) runs on pushes and pull requests: `gofmt -l .` gate, `go vet ./...`, `go test ./... -count=1`, `go build ./...`, and CGO-free cross-compilation for windows/amd64, darwin/arm64 and linux/arm64.
+
+Tests never touch your real profile: config/CLI tests inject temp home/config directories and every CLI test passes `--home` (or `ALAYA_HOME`) pointing into `t.TempDir()`. SQLite tests run against real database files in temp directories (no mocks), including migration upgrades from `0001` to `0002`, idempotent and concurrent event ingestion across connections, and backup/restore round trips.
 
 Repository layout:
 
 ```text
-cmd/alaya/                 CLI entry point (signal context, exit handling)
-internal/app/              composition root and runtime lifecycle
-internal/buildinfo/        version metadata
-internal/cli/              Cobra commands
-internal/config/           configuration schema, precedence, validation, template
-internal/logging/          slog setup
-internal/storage/sqlite/   SQLite connection, migrations, metadata, health
-migrations/                embedded versioned SQL migrations
-docs/                      specification, implementation plan, technical decisions
+cmd/alaya/                     CLI entry point (signal context, exit handling)
+internal/app/                  composition root and runtime lifecycle
+internal/buildinfo/            version metadata
+internal/cli/                  Cobra commands (Phase 1 + inspection/backup commands)
+internal/config/               configuration schema, precedence, validation, template
+internal/logging/              slog setup
+internal/domain/{agent,session,task,event}/  pure domain models and lifecycle event protocol
+internal/application/lifecycle/  ingestion, correlation, query services + persistence ports
+internal/application/backup/     backup/restore services + storage port
+internal/storage/sqlite/       SQLite connection, migrations, metadata, health, lifecycle store, backup engine
+migrations/                    embedded versioned SQL migrations (0001_init, 0002_lifecycle_core)
+.github/workflows/ci.yml       formatting, vet, tests, build and cross-compile CI
+docs/                          specification, implementation plan, technical decisions
 ```
 
 Design documents:
 
 - [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md) — specification analysis, package boundaries, SQLite and MCP strategy, milestones, testing, risks.
-- [`docs/TECHNICAL_DECISIONS.md`](docs/TECHNICAL_DECISIONS.md) — verified dependency choices, licenses, configuration and storage decisions.
+- [`docs/TECHNICAL_DECISIONS.md`](docs/TECHNICAL_DECISIONS.md) — verified dependency choices, licenses, configuration, storage, lifecycle and backup decisions.

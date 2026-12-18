@@ -94,7 +94,9 @@ func NewRootCommand(opts Options) *cobra.Command {
 		Short: "ALAYA — the cognitive layer for AI Agents",
 		Long: "ALAYA is a local-first cognitive layer for AI Agents.\n\n" +
 			"Phase 1 provides local initialization, configuration, database migrations\n" +
-			"and environment/database diagnostics.",
+			"and environment/database diagnostics. Phase 2 adds the core domain\n" +
+			"(agents, sessions, tasks, lifecycle events), inspection commands and\n" +
+			"database backup/restore.",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -108,6 +110,11 @@ func NewRootCommand(opts Options) *cobra.Command {
 		newStatusCmd(e),
 		newDoctorCmd(e),
 		newConfigCmd(e),
+		newAgentCmd(e),
+		newSessionCmd(e),
+		newTaskCmd(e),
+		newEventCmd(e),
+		newBackupCmd(e),
 	)
 	return root
 }
