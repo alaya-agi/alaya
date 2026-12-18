@@ -123,6 +123,11 @@ type Tx interface {
 	GetSession(ctx context.Context, id string) (*session.Session, error)
 	CreateSession(ctx context.Context, s session.Session) error
 	UpdateSession(ctx context.Context, s session.Session) error
+	// SessionProjectionInputs returns the occurrence times of all accepted
+	// events carrying sessionID, split into session.started, session.ended and
+	// all events, so the session projection can be recomputed deterministically
+	// from the immutable event history inside the ingestion transaction.
+	SessionProjectionInputs(ctx context.Context, sessionID string) (session.ProjectionInputs, error)
 
 	GetTask(ctx context.Context, id string) (*task.Task, error)
 	// FindActiveTaskBySession returns the most recently started active task in

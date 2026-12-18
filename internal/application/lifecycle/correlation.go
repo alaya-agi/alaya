@@ -22,7 +22,8 @@ func (s *IngestionService) correlate(ctx context.Context, tx Tx, evt *event.Life
 	if err := s.ensureAgent(ctx, tx, evt, now); err != nil {
 		return TaskCorrelation{}, err
 	}
-	if evt.SessionID != "" {
+	trackedSessionID := evt.SessionID
+	if trackedSessionID != "" {
 		if err := s.trackSession(ctx, tx, evt); err != nil {
 			return TaskCorrelation{}, err
 		}
@@ -34,6 +35,14 @@ func (s *IngestionService) correlate(ctx context.Context, tx Tx, evt *event.Life
 	}
 	if corr.TaskID != "" {
 		evt.TaskID = corr.TaskID
+	}
+	// Task correlation can resolve the session ID from an existing task. Keep
+	// the session projection transactional with this event in that case too,
+	// so the persisted event history and derived projection never diverge.
+	if evt.SessionID != "" && evt.SessionID != trackedSessionID {
+		if err := s.trackSession(ctx, tx, evt); err != nil {
+			return TaskCorrelation{}, err
+		}
 	}
 	return corr, nil
 }
@@ -80,39 +89,38 @@ func (s *IngestionService) trackSession(ctx context.Context, tx Tx, evt *event.L
 		}
 	case errors.Is(err, ErrNotFound):
 		sess = &session.Session{
-			ID:        evt.SessionID,
-			AgentID:   evt.AgentID,
-			StartedAt: evt.OccurredAt,
-			Status:    session.StatusActive,
-			Metadata:  map[string]string{},
+			ID:       evt.SessionID,
+			AgentID:  evt.AgentID,
+			Metadata: map[string]string{},
 		}
 		created = true
 	default:
 		return fmt.Errorf("load session %q: %w", evt.SessionID, err)
 	}
 
-	// Merge immutable lifecycle events monotonically: they may arrive out of
-	// order, but the derived state must never regress (an ended session is
-	// never reopened) and timestamps follow event occurrence times. Conflicting
-	// occurrence orders are explicit errors that roll the transaction back.
-	changed := created
+	// Recompute the session projection from the immutable event history plus
+	// the current event inside the ingestion transaction. This makes the
+	// projection deterministic under out-of-order ingestion: StartedAt is the
+	// earliest observed session event, EndedAt is the earliest ended event and
+	// Status is ended once any ended event is accepted. A stale session.started
+	// can therefore never reopen an ended session. Contradictory occurrence
+	// orders (a started event after the earliest ended event) return
+	// ErrSessionLifecycleConflict and roll the transaction back.
+	inputs, err := tx.SessionProjectionInputs(ctx, evt.SessionID)
+	if err != nil {
+		return fmt.Errorf("load session %q event history: %w", evt.SessionID, err)
+	}
+	at := evt.OccurredAt.UTC()
+	inputs.All = append(inputs.All, at)
 	switch evt.EventType {
 	case event.EventSessionStarted:
-		updated, err := sess.ObserveStarted(evt.OccurredAt)
-		if err != nil {
-			return fmt.Errorf("%w: %w", ErrSessionLifecycleConflict, err)
-		}
-		if updated {
-			changed = true
-		}
+		inputs.Starts = append(inputs.Starts, at)
 	case event.EventSessionEnded:
-		updated, err := sess.ObserveEnded(evt.OccurredAt)
-		if err != nil {
-			return fmt.Errorf("%w: %w", ErrSessionLifecycleConflict, err)
-		}
-		if updated {
-			changed = true
-		}
+		inputs.Ends = append(inputs.Ends, at)
+	}
+	changed, err := sess.ApplyProjection(inputs)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrSessionLifecycleConflict, err)
 	}
 	sess.Normalize()
 	if err := sess.Validate(); err != nil {
@@ -310,10 +318,11 @@ func (s *IngestionService) buildTask(id string, evt *event.LifecycleEvent) task.
 
 // applyTaskEvent applies task state changes implied by the lifecycle event.
 // Terminal transitions preserve the first recorded terminal state because
-// events are immutable and may arrive late or out of order. This matches the
-// session lifecycle semantics: terminal states are irreversible, stale
-// non-terminal events never revert a terminal status, and only the first
-// recorded terminal transition sets the terminal timestamp.
+// events are immutable and may arrive late or out of order: terminal states
+// are irreversible, stale non-terminal events never revert a terminal status,
+// and only the first recorded terminal transition sets the terminal timestamp.
+// Session lifecycle projection is likewise irreversible but tie-broken by
+// occurrence time (the earliest session.ended wins; see session.ApplyProjection).
 func applyTaskEvent(t *task.Task, evt *event.LifecycleEvent) {
 	switch evt.EventType {
 	case event.EventTaskStarted, event.EventTaskUpdated:

@@ -71,10 +71,10 @@ func (s Session) Validate() error {
 }
 
 // Start marks the session active with the given start time. It is a direct
-// state transition for callers that own the session lifecycle; merging
-// immutable lifecycle events (which may arrive out of order) must use
-// ObserveStarted and ObserveEnded instead because Start can reopen an ended
-// session.
+// state transition for callers that own the session lifecycle; ingestion
+// merges immutable lifecycle events by recomputing the projection from event
+// history with ApplyProjection (see also ObserveStarted/ObserveEnded) because
+// Start can reopen an ended session.
 func (s *Session) Start(at time.Time) {
 	at = at.UTC()
 	s.Status = StatusActive
@@ -82,8 +82,8 @@ func (s *Session) Start(at time.Time) {
 	s.EndedAt = nil
 }
 
-// End marks the session ended at the given time. See ObserveEnded for the
-// monotonic event-merging semantics.
+// End marks the session ended at the given time. See ApplyProjection and
+// ObserveEnded for the monotonic event-merging semantics.
 func (s *Session) End(at time.Time) {
 	at = at.UTC()
 	s.Status = StatusEnded
@@ -113,20 +113,115 @@ func (s *Session) ObserveStarted(at time.Time) (bool, error) {
 // ObserveEnded merges a session.ended event occurrence time into the derived
 // session state and reports whether the session changed.
 //
-// The terminal state is irreversible: the first recorded end (status and
-// EndedAt) is preserved and later ended events do not overwrite it, matching
-// Task.Finish terminal semantics. An end that occurred before StartedAt is a
-// genuine lifecycle conflict and returns an error wrapping ErrLifecycleConflict.
+// The terminal state is irreversible and tie-broken by occurrence time: the
+// earliest recorded end wins, so later or duplicate ended events never move
+// EndedAt forward. An end that occurred before StartedAt is a genuine
+// lifecycle conflict and returns an error wrapping ErrLifecycleConflict.
 func (s *Session) ObserveEnded(at time.Time) (bool, error) {
 	at = at.UTC()
-	if s.Status == StatusEnded && s.EndedAt != nil {
-		return false, nil
-	}
 	if !s.StartedAt.IsZero() && at.Before(s.StartedAt) {
 		return false, fmt.Errorf("%w: session %q started at %s, cannot end at %s",
 			ErrLifecycleConflict, s.ID, s.StartedAt.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
 	}
-	s.Status = StatusEnded
-	s.EndedAt = &at
-	return true, nil
+	changed := false
+	switch {
+	case s.Status != StatusEnded || s.EndedAt == nil:
+		s.Status = StatusEnded
+		endCopy := at
+		s.EndedAt = &endCopy
+		changed = true
+	case at.Before(*s.EndedAt):
+		endCopy := at
+		s.EndedAt = &endCopy
+		changed = true
+	}
+	return changed, nil
+}
+
+// ProjectionInputs holds the occurrence times of immutable events that carry
+// a session ID. All contains every accepted event for the session (including
+// Starts and Ends); Starts and Ends additionally classify the accepted
+// session lifecycle events.
+type ProjectionInputs struct {
+	Starts []time.Time
+	Ends   []time.Time
+	All    []time.Time
+}
+
+// ApplyProjection recomputes the derived lifecycle state from the complete
+// set of accepted event occurrence times and reports whether the session
+// changed.
+//
+// The projection is deterministic and independent of arrival order for any
+// mutually consistent event set:
+//
+//   - StartedAt is the earliest occurrence time among all accepted session
+//     events (All, plus Starts and Ends defensively) when any input is present;
+//     otherwise the existing StartedAt is kept.
+//   - EndedAt is the earliest occurrence time among Ends; it is nil when there
+//     are no ended events.
+//   - Status is ended when Ends is non-empty, active otherwise.
+//   - Consistency invariant: every started event must occur at or before every
+//     ended event (max(Starts) <= min(Ends)). Equal timestamps are allowed. An
+//     input that violates the invariant returns an error wrapping
+//     ErrLifecycleConflict and leaves the session unchanged.
+func (s *Session) ApplyProjection(in ProjectionInputs) (bool, error) {
+	var maxStart time.Time
+	for i, at := range in.Starts {
+		at = at.UTC()
+		if i == 0 || at.After(maxStart) {
+			maxStart = at
+		}
+	}
+	var minEnd time.Time
+	for i, at := range in.Ends {
+		at = at.UTC()
+		if i == 0 || at.Before(minEnd) {
+			minEnd = at
+		}
+	}
+	if len(in.Starts) > 0 && len(in.Ends) > 0 && maxStart.After(minEnd) {
+		return false, fmt.Errorf("%w: session %q has session.started at %s after session.ended at %s",
+			ErrLifecycleConflict, s.ID, maxStart.Format(time.RFC3339Nano), minEnd.Format(time.RFC3339Nano))
+	}
+
+	started := s.StartedAt.UTC()
+	earliestSet := false
+	for _, list := range [][]time.Time{in.All, in.Starts, in.Ends} {
+		for _, at := range list {
+			at = at.UTC()
+			if !earliestSet || at.Before(started) {
+				started = at
+				earliestSet = true
+			}
+		}
+	}
+	if !earliestSet {
+		started = s.StartedAt.UTC()
+	}
+
+	status := StatusActive
+	var ended *time.Time
+	if len(in.Ends) > 0 {
+		status = StatusEnded
+		endCopy := minEnd
+		ended = &endCopy
+	}
+
+	changed := !s.StartedAt.Equal(started) ||
+		s.Status != status ||
+		!timePtrEqual(s.EndedAt, ended)
+	if changed {
+		s.StartedAt = started
+		s.Status = status
+		s.EndedAt = ended
+	}
+	return changed, nil
+}
+
+func timePtrEqual(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Equal(*b)
 }

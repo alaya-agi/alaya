@@ -1298,7 +1298,7 @@ func TestSessionDuplicateLifecycleEvents(t *testing.T) {
 		t.Errorf("exact ended retry = %+v", endRetry)
 	}
 	// A second ended event, even with a later occurrence time, preserves the
-	// first terminal status and timestamp while remaining in history.
+	// earliest ended timestamp and terminal status while remaining in history.
 	endDup := end
 	endDup.ID = "evt-dup-end"
 	endDup.OccurredAt = at(11, 5)
@@ -1459,5 +1459,208 @@ func TestCanonicalJSONIdempotencyAcrossRepresentations(t *testing.T) {
 	}
 	if got := len(env.events(lifecycle.EventFilter{SessionID: "session-canon", Limit: 100})); got != 2 {
 		t.Errorf("events after distinct payload = %d, want 2", got)
+	}
+}
+
+func sessionLifecycleEvent(sessionID string, typ event.EventType, occurred time.Time, payload string) event.LifecycleEvent {
+	evt := baseEvent()
+	evt.SessionID = sessionID
+	evt.EventType = typ
+	evt.OccurredAt = occurred
+	evt.Payload = json.RawMessage(payload)
+	return evt
+}
+
+func assertSessionProjection(t *testing.T, env *testEnv, id string, wantStatus session.Status, wantStarted time.Time, wantEnded *time.Time) {
+	t.Helper()
+	sess := env.session(id)
+	if sess.Status != wantStatus {
+		t.Errorf("session %q status = %q, want %q (session=%+v)", id, sess.Status, wantStatus, sess)
+	}
+	if !sess.StartedAt.Equal(wantStarted) {
+		t.Errorf("session %q StartedAt = %v, want %v", id, sess.StartedAt, wantStarted)
+	}
+	if wantEnded == nil {
+		if sess.EndedAt != nil {
+			t.Errorf("session %q EndedAt = %v, want nil", id, sess.EndedAt)
+		}
+	} else if sess.EndedAt == nil || !sess.EndedAt.Equal(*wantEnded) {
+		t.Errorf("session %q EndedAt = %v, want %v", id, sess.EndedAt, *wantEnded)
+	}
+	if err := sess.Validate(); err != nil {
+		t.Errorf("session %q invalid: %v", id, err)
+	}
+}
+
+func TestSessionDeterministicProjectionRepeatedEvents(t *testing.T) {
+	env := newTestEnv(t)
+	end11 := at(11, 0)
+	end1130 := at(11, 30)
+	end1115 := at(11, 15)
+
+	// started -> ended in occurrence order.
+	env.mustIngest(sessionLifecycleEvent("session-proj-ordered", event.EventSessionStarted, at(10, 30), `{"step":"start"}`))
+	assertSessionProjection(t, env, "session-proj-ordered", session.StatusActive, at(10, 30), nil)
+	env.mustIngest(sessionLifecycleEvent("session-proj-ordered", event.EventSessionEnded, at(11, 0), `{"step":"end"}`))
+	assertSessionProjection(t, env, "session-proj-ordered", session.StatusEnded, at(10, 30), &end11)
+	if got := len(env.events(lifecycle.EventFilter{SessionID: "session-proj-ordered", Limit: 100})); got != 2 {
+		t.Errorf("ordered session events = %d, want 2", got)
+	}
+
+	// Repeated session.started: every distinct event is preserved, the
+	// earliest occurrence wins StartedAt, and a late start never reopens.
+	repeatedID := "session-proj-repeated"
+	env.mustIngest(sessionLifecycleEvent(repeatedID, event.EventSessionStarted, at(10, 30), `{"n":1}`))
+	assertSessionProjection(t, env, repeatedID, session.StatusActive, at(10, 30), nil)
+	env.mustIngest(sessionLifecycleEvent(repeatedID, event.EventSessionStarted, at(10, 0), `{"n":2}`))
+	assertSessionProjection(t, env, repeatedID, session.StatusActive, at(10, 0), nil)
+	env.mustIngest(sessionLifecycleEvent(repeatedID, event.EventSessionEnded, at(11, 0), `{"n":3}`))
+	assertSessionProjection(t, env, repeatedID, session.StatusEnded, at(10, 0), &end11)
+	env.mustIngest(sessionLifecycleEvent(repeatedID, event.EventSessionStarted, at(10, 15), `{"n":4}`))
+	env.mustIngest(sessionLifecycleEvent(repeatedID, event.EventSessionStarted, at(10, 15), `{"n":5}`))
+	assertSessionProjection(t, env, repeatedID, session.StatusEnded, at(10, 0), &end11)
+	if got := len(env.events(lifecycle.EventFilter{SessionID: repeatedID, Limit: 100})); got != 5 {
+		t.Errorf("repeated-started session events = %d, want 5 (all immutable, none discarded)", got)
+	}
+
+	// Repeated session.ended: the earliest occurrence wins EndedAt no matter
+	// which order the ends arrive in, and all events remain in history.
+	repeatedEndID := "session-proj-repeated-end"
+	env.mustIngest(sessionLifecycleEvent(repeatedEndID, event.EventSessionStarted, at(10, 0), `{"n":1}`))
+	env.mustIngest(sessionLifecycleEvent(repeatedEndID, event.EventSessionEnded, at(11, 30), `{"n":2}`))
+	assertSessionProjection(t, env, repeatedEndID, session.StatusEnded, at(10, 0), &end1130)
+	env.mustIngest(sessionLifecycleEvent(repeatedEndID, event.EventSessionEnded, at(11, 0), `{"n":3}`))
+	assertSessionProjection(t, env, repeatedEndID, session.StatusEnded, at(10, 0), &end11)
+	env.mustIngest(sessionLifecycleEvent(repeatedEndID, event.EventSessionEnded, end1115, `{"n":4}`))
+	env.mustIngest(sessionLifecycleEvent(repeatedEndID, event.EventSessionEnded, at(11, 0), `{"n":5}`))
+	assertSessionProjection(t, env, repeatedEndID, session.StatusEnded, at(10, 0), &end11)
+	if got := len(env.events(lifecycle.EventFilter{SessionID: repeatedEndID, Limit: 100})); got != 5 {
+		t.Errorf("repeated-ended session events = %d, want 5", got)
+	}
+
+	// Equal occurrence timestamps are accepted in either arrival order and
+	// repeated events at the same timestamp stay in history.
+	equalStartFirst := "session-proj-equal-start-first"
+	env.mustIngest(sessionLifecycleEvent(equalStartFirst, event.EventSessionStarted, at(10, 0), `{"n":1}`))
+	env.mustIngest(sessionLifecycleEvent(equalStartFirst, event.EventSessionEnded, at(10, 0), `{"n":2}`))
+	assertSessionProjection(t, env, equalStartFirst, session.StatusEnded, at(10, 0), ptrTime(at(10, 0)))
+
+	equalEndFirst := "session-proj-equal-end-first"
+	env.mustIngest(sessionLifecycleEvent(equalEndFirst, event.EventSessionEnded, at(10, 0), `{"n":1}`))
+	assertSessionProjection(t, env, equalEndFirst, session.StatusEnded, at(10, 0), ptrTime(at(10, 0)))
+	env.mustIngest(sessionLifecycleEvent(equalEndFirst, event.EventSessionStarted, at(10, 0), `{"n":2}`))
+	env.mustIngest(sessionLifecycleEvent(equalEndFirst, event.EventSessionEnded, at(10, 0), `{"n":3}`))
+	env.mustIngest(sessionLifecycleEvent(equalEndFirst, event.EventSessionStarted, at(10, 0), `{"n":4}`))
+	assertSessionProjection(t, env, equalEndFirst, session.StatusEnded, at(10, 0), ptrTime(at(10, 0)))
+	if got := len(env.events(lifecycle.EventFilter{SessionID: equalEndFirst, Limit: 100})); got != 4 {
+		t.Errorf("equal-timestamp session events = %d, want 4", got)
+	}
+}
+
+func ptrTime(t time.Time) *time.Time {
+	return &t
+}
+
+func TestSessionDeterministicProjectionAcrossIngestionOrders(t *testing.T) {
+	env := newTestEnv(t)
+	type lifecycleEventSpec struct {
+		typ      event.EventType
+		occurred time.Time
+		payload  string
+	}
+	specs := []lifecycleEventSpec{
+		{event.EventSessionStarted, at(10, 0), `{"kind":"start-early"}`},
+		{event.EventSessionStarted, at(10, 30), `{"kind":"start-late"}`},
+		{event.EventSessionEnded, at(11, 0), `{"kind":"end-early"}`},
+		{event.EventSessionEnded, at(11, 30), `{"kind":"end-late"}`},
+	}
+
+	var permutations [][]int
+	var generate func(prefix, remaining []int)
+	generate = func(prefix, remaining []int) {
+		if len(remaining) == 0 {
+			permutations = append(permutations, append([]int(nil), prefix...))
+			return
+		}
+		for i := range remaining {
+			nextRemaining := append([]int(nil), remaining[:i]...)
+			nextRemaining = append(nextRemaining, remaining[i+1:]...)
+			nextPrefix := append(append([]int(nil), prefix...), remaining[i])
+			generate(nextPrefix, nextRemaining)
+		}
+	}
+	generate(nil, []int{0, 1, 2, 3})
+	if len(permutations) != 24 {
+		t.Fatalf("generated %d permutations, want 24", len(permutations))
+	}
+
+	wantEnd := at(11, 0)
+	for i, perm := range permutations {
+		sessionID := "session-proj-order-" + string(rune('a'+i))
+		for _, idx := range perm {
+			spec := specs[idx]
+			res := env.mustIngest(sessionLifecycleEvent(sessionID, spec.typ, spec.occurred, spec.payload))
+			if res.Duplicate {
+				t.Fatalf("permutation %d order %v: event %d was treated as a duplicate", i, perm, idx)
+			}
+		}
+		assertSessionProjection(t, env, sessionID, session.StatusEnded, at(10, 0), &wantEnd)
+		events := env.events(lifecycle.EventFilter{SessionID: sessionID, Limit: 100})
+		if len(events) != len(specs) {
+			t.Fatalf("permutation %d order %v: events = %d, want %d", i, perm, len(events), len(specs))
+		}
+		seen := map[event.EventType]int{}
+		for _, evt := range events {
+			seen[evt.EventType]++
+		}
+		if seen[event.EventSessionStarted] != 2 || seen[event.EventSessionEnded] != 2 {
+			t.Errorf("permutation %d order %v: preserved event counts = %v, want 2 starts and 2 ends", i, perm, seen)
+		}
+	}
+}
+
+func TestTaskEventResolvedSessionUpdatesProjection(t *testing.T) {
+	env := newTestEnv(t)
+	prompt := baseEvent()
+	prompt.SessionID = "session-proj-task-link"
+	prompt.TaskID = "task-proj-link"
+	prompt.EventType = event.EventPromptSubmitted
+	prompt.OccurredAt = at(10, 10)
+	prompt.Payload = json.RawMessage(`{"n":1}`)
+	env.mustIngest(prompt)
+	assertSessionProjection(t, env, "session-proj-task-link", session.StatusActive, at(10, 10), nil)
+
+	// This event carries only a task ID; correlation resolves the session ID
+	// from the task, and the session projection includes the event in the same
+	// transaction.
+	late := baseEvent()
+	late.TaskID = "task-proj-link"
+	late.EventType = event.EventToolStarted
+	late.OccurredAt = at(10, 0)
+	late.Payload = json.RawMessage(`{"n":2}`)
+	res := env.mustIngest(late)
+	if res.Event.SessionID != "session-proj-task-link" {
+		t.Fatalf("resolved session = %q, want session-proj-task-link", res.Event.SessionID)
+	}
+	assertSessionProjection(t, env, "session-proj-task-link", session.StatusActive, at(10, 0), nil)
+	if got := len(env.events(lifecycle.EventFilter{SessionID: "session-proj-task-link", Limit: 100})); got != 2 {
+		t.Errorf("session events = %d, want 2", got)
+	}
+}
+
+func TestSessionLateStartBeforeEndDoesNotReopen(t *testing.T) {
+	env := newTestEnv(t)
+	const id = "session-proj-late-start"
+	env.mustIngest(sessionLifecycleEvent(id, event.EventSessionStarted, at(10, 0), `{"n":1}`))
+	env.mustIngest(sessionLifecycleEvent(id, event.EventSessionEnded, at(11, 0), `{"n":2}`))
+	// Delayed earlier start (the out-of-order case) is accepted and stored but
+	// never reopens the ended session.
+	late := env.mustIngest(sessionLifecycleEvent(id, event.EventSessionStarted, at(9, 30), `{"n":3}`))
+	if late.Duplicate {
+		t.Fatal("delayed earlier session.started was treated as a duplicate")
+	}
+	assertSessionProjection(t, env, id, session.StatusEnded, at(9, 30), ptrTime(at(11, 0)))
+	if got := len(env.events(lifecycle.EventFilter{SessionID: id, Limit: 100})); got != 3 {
+		t.Errorf("events = %d, want 3", got)
 	}
 }

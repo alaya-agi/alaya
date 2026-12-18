@@ -118,7 +118,7 @@ func TestSessionObserveLifecycleMonotonic(t *testing.T) {
 		t.Errorf("conflicting ObserveStarted mutated session: %+v", s)
 	}
 
-	// Terminal state is irreversible: repeated ends keep the first EndedAt.
+	// Terminal state is irreversible: later ends never move EndedAt forward.
 	if changed, err := s.ObserveEnded(end.Add(time.Hour)); err != nil || changed {
 		t.Errorf("duplicate ObserveEnded = %v, %v; want false, nil", changed, err)
 	}
@@ -156,5 +156,210 @@ func TestSessionObserveEndedValidation(t *testing.T) {
 	}
 	if err := s.Validate(); err != nil {
 		t.Errorf("Validate: %v", err)
+	}
+}
+func TestSessionObserveEndedEarliestWins(t *testing.T) {
+	base := time.Date(2026, 2, 1, 10, 0, 0, 0, time.UTC)
+	zone := time.FixedZone("UTC+8", 8*60*60)
+	s := session.Session{ID: "s", AgentID: "a", StartedAt: base, Status: session.StatusActive}
+	late := base.Add(2 * time.Hour)
+	earlier := base.Add(time.Hour)
+	if changed, err := s.ObserveEnded(late.In(zone)); err != nil || !changed {
+		t.Fatalf("ObserveEnded(late) = %v, %v; want true, nil", changed, err)
+	}
+	if s.EndedAt == nil || !s.EndedAt.Equal(late) || s.EndedAt.Location() != time.UTC {
+		t.Fatalf("EndedAt after late end = %v, want UTC %v", s.EndedAt, late)
+	}
+	// An earlier end arriving later tightens EndedAt (earliest occurrence wins).
+	if changed, err := s.ObserveEnded(earlier); err != nil || !changed {
+		t.Fatalf("ObserveEnded(earlier) = %v, %v; want true, nil", changed, err)
+	}
+	if s.Status != session.StatusEnded || s.EndedAt == nil || !s.EndedAt.Equal(earlier) {
+		t.Fatalf("EndedAt after earlier end = %v, want %v", s.EndedAt, earlier)
+	}
+	// Equal or later ends are no-ops.
+	if changed, err := s.ObserveEnded(earlier); err != nil || changed {
+		t.Errorf("duplicate ObserveEnded = %v, %v; want false, nil", changed, err)
+	}
+	if changed, err := s.ObserveEnded(late); err != nil || changed {
+		t.Errorf("later ObserveEnded = %v, %v; want false, nil", changed, err)
+	}
+	if err := s.Validate(); err != nil {
+		t.Errorf("Validate: %v", err)
+	}
+}
+
+func TestSessionApplyProjectionOrderIndependent(t *testing.T) {
+	base := time.Date(2026, 2, 1, 10, 0, 0, 0, time.UTC)
+	zone := time.FixedZone("UTC+8", 8*60*60)
+	type projectionEvent struct {
+		at    time.Time
+		start bool
+		end   bool
+	}
+	events := []projectionEvent{
+		{at: base, start: true},
+		{at: base.Add(30 * time.Minute), start: true},
+		{at: base.Add(time.Hour), end: true},
+		{at: base.Add(90 * time.Minute), end: true},
+	}
+	orderings := [][]int{
+		{0, 1, 2, 3},
+		{3, 2, 1, 0},
+		{1, 3, 0, 2},
+		{2, 0, 3, 1},
+	}
+	// The earliest session event is a non-lifecycle event before every
+	// lifecycle event; StartedAt derives from it independent of arrival order.
+	earliest := base.Add(-10 * time.Minute)
+	var want session.Session
+	for i, order := range orderings {
+		in := session.ProjectionInputs{All: []time.Time{earliest}}
+		for _, idx := range order {
+			ev := events[idx]
+			at := ev.at.In(zone)
+			in.All = append(in.All, at)
+			if ev.start {
+				in.Starts = append(in.Starts, at)
+			}
+			if ev.end {
+				in.Ends = append(in.Ends, at)
+			}
+		}
+		s := session.Session{ID: "s", AgentID: "a"}
+		changed, err := s.ApplyProjection(in)
+		if err != nil || !changed {
+			t.Fatalf("order %d: ApplyProjection = %v, %v; want true, nil", i, changed, err)
+		}
+		// Earliest session event, earliest end, terminal status; timestamps UTC.
+		if !s.StartedAt.Equal(earliest) || s.StartedAt.Location() != time.UTC {
+			t.Errorf("order %d: StartedAt = %v, want UTC %v", i, s.StartedAt, earliest)
+		}
+		if s.Status != session.StatusEnded || s.EndedAt == nil || !s.EndedAt.Equal(base.Add(time.Hour)) || s.EndedAt.Location() != time.UTC {
+			t.Errorf("order %d: EndedAt/Status = %v/%v, want UTC %v/ended", i, s.EndedAt, s.Status, base.Add(time.Hour))
+		}
+		if err := s.Validate(); err != nil {
+			t.Errorf("order %d: Validate: %v", i, err)
+		}
+		if changed, err := s.ApplyProjection(in); err != nil || changed {
+			t.Errorf("order %d: reapply = %v, %v; want false, nil", i, changed, err)
+		}
+		if i == 0 {
+			want = s
+			continue
+		}
+		if s.Status != want.Status || !s.StartedAt.Equal(want.StartedAt) || (s.EndedAt == nil) != (want.EndedAt == nil) ||
+			(s.EndedAt != nil && !s.EndedAt.Equal(*want.EndedAt)) {
+			t.Errorf("order %d produced %+v, want %+v", i, s, want)
+		}
+	}
+}
+
+func TestSessionApplyProjectionEdgeCases(t *testing.T) {
+	base := time.Date(2026, 2, 1, 10, 0, 0, 0, time.UTC)
+
+	// Equal occurrence timestamps are allowed (zero-duration session).
+	s := session.Session{ID: "s", AgentID: "a"}
+	changed, err := s.ApplyProjection(session.ProjectionInputs{
+		Starts: []time.Time{base},
+		Ends:   []time.Time{base},
+		All:    []time.Time{base, base},
+	})
+	if err != nil || !changed {
+		t.Fatalf("equal timestamps ApplyProjection = %v, %v; want true, nil", changed, err)
+	}
+	if s.Status != session.StatusEnded || !s.StartedAt.Equal(base) || s.EndedAt == nil || !s.EndedAt.Equal(base) {
+		t.Errorf("zero-duration projection = %+v", s)
+	}
+	if err := s.Validate(); err != nil {
+		t.Errorf("Validate equal timestamps: %v", err)
+	}
+
+	// An ended-only session derives StartedAt from the earliest accepted event
+	// and EndedAt from the earliest ended event (earliest end tie-break).
+	endedOnly := session.Session{ID: "s", AgentID: "a"}
+	changed, err = endedOnly.ApplyProjection(session.ProjectionInputs{
+		Ends: []time.Time{base.Add(2 * time.Hour), base.Add(time.Hour)},
+		All:  []time.Time{base.Add(2 * time.Hour), base.Add(time.Hour)},
+	})
+	if err != nil || !changed {
+		t.Fatalf("ended-only ApplyProjection = %v, %v; want true, nil", changed, err)
+	}
+	if endedOnly.Status != session.StatusEnded || !endedOnly.StartedAt.Equal(base.Add(time.Hour)) ||
+		endedOnly.EndedAt == nil || !endedOnly.EndedAt.Equal(base.Add(time.Hour)) {
+		t.Errorf("ended-only projection = %+v", endedOnly)
+	}
+
+	// A non-lifecycle event earlier than the end acts as the earliest session
+	// event and keeps an end-before-provisional-start pair consistent.
+	nonLifecycle := session.Session{ID: "s", AgentID: "a"}
+	changed, err = nonLifecycle.ApplyProjection(session.ProjectionInputs{
+		Ends: []time.Time{base.Add(4 * time.Minute)},
+		All:  []time.Time{base.Add(5 * time.Minute), base.Add(4 * time.Minute)},
+	})
+	if err != nil || !changed {
+		t.Fatalf("non-lifecycle ApplyProjection = %v, %v; want true, nil", changed, err)
+	}
+	if nonLifecycle.Status != session.StatusEnded || !nonLifecycle.StartedAt.Equal(base.Add(4*time.Minute)) ||
+		nonLifecycle.EndedAt == nil || !nonLifecycle.EndedAt.Equal(base.Add(4*time.Minute)) {
+		t.Errorf("non-lifecycle projection = %+v", nonLifecycle)
+	}
+	if err := nonLifecycle.Validate(); err != nil {
+		t.Errorf("Validate non-lifecycle projection: %v", err)
+	}
+
+	// No inputs keeps the existing projection.
+	existing := session.Session{ID: "s", AgentID: "a", StartedAt: base, Status: session.StatusActive}
+	changed, err = existing.ApplyProjection(session.ProjectionInputs{})
+	if err != nil || changed || existing.Status != session.StatusActive || !existing.StartedAt.Equal(base) || existing.EndedAt != nil {
+		t.Errorf("empty projection = %+v, changed=%v, err=%v; want unchanged active", existing, changed, err)
+	}
+}
+
+func TestSessionApplyProjectionConflictLeavesSessionUnchanged(t *testing.T) {
+	base := time.Date(2026, 2, 1, 10, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name string
+		in   session.ProjectionInputs
+	}{
+		{
+			name: "start after end",
+			in: session.ProjectionInputs{
+				Starts: []time.Time{base.Add(2 * time.Hour)},
+				Ends:   []time.Time{base.Add(time.Hour)},
+				All:    []time.Time{base.Add(2 * time.Hour), base.Add(time.Hour)},
+			},
+		},
+		{
+			name: "any start after earliest end",
+			in: session.ProjectionInputs{
+				Starts: []time.Time{base, base.Add(2 * time.Hour)},
+				Ends:   []time.Time{base.Add(3 * time.Hour), base.Add(time.Hour)},
+				All: []time.Time{
+					base, base.Add(2 * time.Hour), base.Add(3 * time.Hour), base.Add(time.Hour),
+				},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			originalEnd := base.Add(30 * time.Minute)
+			s := session.Session{
+				ID: "s", AgentID: "a",
+				StartedAt: base.Add(-time.Hour),
+				EndedAt:   &originalEnd,
+				Status:    session.StatusEnded,
+			}
+			before := s
+			changed, err := s.ApplyProjection(tc.in)
+			if !errors.Is(err, session.ErrLifecycleConflict) || changed {
+				t.Fatalf("ApplyProjection = %v, %v; want ErrLifecycleConflict, false", changed, err)
+			}
+			if s.Status != before.Status || !s.StartedAt.Equal(before.StartedAt) ||
+				(s.EndedAt == nil) != (before.EndedAt == nil) ||
+				(s.EndedAt != nil && !s.EndedAt.Equal(*before.EndedAt)) {
+				t.Errorf("conflicting projection mutated session: %+v, want %+v", s, before)
+			}
+		})
 	}
 }

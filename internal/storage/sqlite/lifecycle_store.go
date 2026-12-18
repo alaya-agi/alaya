@@ -318,6 +318,37 @@ func (t *lifecycleTx) UpdateSession(ctx context.Context, s session.Session) erro
 	return nil
 }
 
+func (t *lifecycleTx) SessionProjectionInputs(ctx context.Context, sessionID string) (session.ProjectionInputs, error) {
+	rows, err := t.tx.QueryContext(ctx,
+		`SELECT event_type, occurred_at FROM events WHERE session_id = ?`, sessionID)
+	if err != nil {
+		return session.ProjectionInputs{}, fmt.Errorf("list session events: %w", err)
+	}
+	defer rows.Close()
+	var out session.ProjectionInputs
+	for rows.Next() {
+		var eventType, occurredAt string
+		if err := rows.Scan(&eventType, &occurredAt); err != nil {
+			return session.ProjectionInputs{}, fmt.Errorf("scan session event: %w", err)
+		}
+		at, err := parseTimestamp(occurredAt)
+		if err != nil {
+			return session.ProjectionInputs{}, fmt.Errorf("session %q event occurred_at: %w", sessionID, err)
+		}
+		out.All = append(out.All, at)
+		switch event.EventType(eventType) {
+		case event.EventSessionStarted:
+			out.Starts = append(out.Starts, at)
+		case event.EventSessionEnded:
+			out.Ends = append(out.Ends, at)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return session.ProjectionInputs{}, fmt.Errorf("list session events: %w", err)
+	}
+	return out, nil
+}
+
 func (t *lifecycleTx) GetTask(ctx context.Context, id string) (*task.Task, error) {
 	row := t.tx.QueryRowContext(ctx,
 		taskSelectColumns+` FROM tasks WHERE id = ?`, id)

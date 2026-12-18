@@ -1267,7 +1267,7 @@ runtime:
 capture:
   events: true
   tool_details: false
-  raw_payloads: true
+  raw_payloads: false
   retention_days: 0
 
 governance:

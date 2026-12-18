@@ -213,3 +213,183 @@ func TestRestoreReplaceWhileTargetOpen(t *testing.T) {
 	}
 	assertNoStagedRestores(t, targetDir)
 }
+
+func assertFileContent(t *testing.T, path, want string) {
+	t.Helper()
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Errorf("read %s: %v", path, err)
+		return
+	}
+	if string(got) != want {
+		t.Errorf("content of %s = %q, want %q", path, got, want)
+	}
+}
+
+func TestRestoreFileNoReplacePreservesTargetAndSidecars(t *testing.T) {
+	ctx := context.Background()
+	source := newBackupTestSource(t)
+
+	t.Run("existing target and sidecars", func(t *testing.T) {
+		targetDir := t.TempDir()
+		target := filepath.Join(targetDir, "alaya.db")
+		markers := map[string]string{
+			target:              "existing-target-bytes",
+			target + "-wal":     "existing-wal",
+			target + "-shm":     "existing-shm",
+			target + "-journal": "existing-journal",
+		}
+		for path, content := range markers {
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatalf("write %s: %v", path, err)
+			}
+		}
+		engine := NewBackupEngine(nil, 5*time.Second, migrations.FS)
+		_, err := engine.RestoreFile(ctx, source, target, false)
+		if !errors.Is(err, backup.ErrTargetExists) {
+			t.Fatalf("RestoreFile(replace=false) error = %v, want ErrTargetExists", err)
+		}
+		for path, content := range markers {
+			assertFileContent(t, path, content)
+		}
+		assertNoStagedRestores(t, targetDir)
+	})
+
+	t.Run("concurrent target creation and sidecars", func(t *testing.T) {
+		targetDir := filepath.Join(t.TempDir(), "data")
+		target := filepath.Join(targetDir, "alaya.db")
+		markers := map[string]string{
+			target:              "concurrently-created-target",
+			target + "-wal":     "concurrent-wal",
+			target + "-shm":     "concurrent-shm",
+			target + "-journal": "concurrent-journal",
+		}
+		engine := &BackupEngine{
+			busyTimeout: 5 * time.Second,
+			migrations:  migrations.FS,
+			linkFile: func(oldname, newname string) error {
+				if newname != target {
+					t.Fatalf("link destination = %q, want %q", newname, target)
+				}
+				if _, err := os.Stat(oldname); err != nil {
+					t.Fatalf("staged file missing during link: %v", err)
+				}
+				for path, content := range markers {
+					if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+						t.Fatalf("simulate concurrent creation of %s: %v", path, err)
+					}
+				}
+				return fs.ErrExist
+			},
+		}
+		_, err := engine.RestoreFile(ctx, source, target, false)
+		if !errors.Is(err, backup.ErrTargetExists) {
+			t.Fatalf("RestoreFile concurrent target error = %v, want ErrTargetExists", err)
+		}
+		// No rename fallback: target and sidecars are exactly what the
+		// concurrent creator wrote, and the staged file was cleaned up.
+		for path, content := range markers {
+			assertFileContent(t, path, content)
+		}
+		assertNoStagedRestores(t, targetDir)
+	})
+
+	t.Run("unsupported link with concurrent target and sidecars", func(t *testing.T) {
+		targetDir := filepath.Join(t.TempDir(), "data")
+		target := filepath.Join(targetDir, "alaya.db")
+		markers := map[string]string{
+			target:          "concurrent-target-unsupported",
+			target + "-wal": "unsupported-wal",
+		}
+		unsupported := errors.New("hard links not supported")
+		engine := &BackupEngine{
+			busyTimeout: 5 * time.Second,
+			migrations:  migrations.FS,
+			linkFile: func(string, string) error {
+				for path, content := range markers {
+					if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+						t.Fatalf("simulate concurrent creation of %s: %v", path, err)
+					}
+				}
+				return unsupported
+			},
+		}
+		_, err := engine.RestoreFile(ctx, source, target, false)
+		if !errors.Is(err, backup.ErrExclusiveInstallUnsupported) || !errors.Is(err, unsupported) {
+			t.Fatalf("RestoreFile unsupported link error = %v, want ErrExclusiveInstallUnsupported wrapping cause", err)
+		}
+		for path, content := range markers {
+			assertFileContent(t, path, content)
+		}
+		assertNoStagedRestores(t, targetDir)
+	})
+}
+
+func TestRestoreFileReplaceInstallsAndRemovesStaleSidecars(t *testing.T) {
+	ctx := context.Background()
+	source := newBackupTestSource(t)
+	targetDir := filepath.Join(t.TempDir(), "data")
+	target := filepath.Join(targetDir, "alaya.db")
+	engine := NewBackupEngine(nil, 5*time.Second, migrations.FS)
+	if _, err := engine.RestoreFile(ctx, source, target, false); err != nil {
+		t.Fatalf("initial restore: %v", err)
+	}
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		if err := os.WriteFile(target+suffix, []byte("stale"+suffix), 0o600); err != nil {
+			t.Fatalf("write stale sidecar %s: %v", suffix, err)
+		}
+	}
+	res, err := engine.RestoreFile(ctx, source, target, true)
+	if err != nil {
+		t.Fatalf("replace restore: %v", err)
+	}
+	if !res.Replaced {
+		t.Error("Replaced = false for existing target replaced with --replace")
+	}
+	// Stale sidecars of the previous database are removed only after the
+	// successful installation.
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		if _, err := os.Stat(target + suffix); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("stale sidecar %s still present after replace: %v", suffix, err)
+		}
+	}
+	info, err := engine.VerifyFile(ctx, target)
+	if err != nil {
+		t.Fatalf("verify replaced target: %v", err)
+	}
+	if info.SchemaVersion != 2 || info.LatestVersion != 2 || info.PendingMigrations != 0 {
+		t.Errorf("replaced target info = %+v", info)
+	}
+	assertNoStagedRestores(t, targetDir)
+}
+
+func TestRestoreFileReplaceAbsentTargetUsesExclusiveInstall(t *testing.T) {
+	ctx := context.Background()
+	source := newBackupTestSource(t)
+	targetDir := filepath.Join(t.TempDir(), "data")
+	target := filepath.Join(targetDir, "alaya.db")
+	markers := map[string]string{
+		target:          "concurrent-target-replace-absent",
+		target + "-wal": "replace-absent-wal",
+	}
+	engine := &BackupEngine{
+		busyTimeout: 5 * time.Second,
+		migrations:  migrations.FS,
+		linkFile: func(string, string) error {
+			for path, content := range markers {
+				if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+					t.Fatalf("simulate concurrent creation of %s: %v", path, err)
+				}
+			}
+			return fs.ErrExist
+		},
+	}
+	_, err := engine.RestoreFile(ctx, source, target, true)
+	if !errors.Is(err, backup.ErrTargetExists) {
+		t.Fatalf("RestoreFile(replace=true, target absent at start) error = %v, want ErrTargetExists", err)
+	}
+	for path, content := range markers {
+		assertFileContent(t, path, content)
+	}
+	assertNoStagedRestores(t, targetDir)
+}
