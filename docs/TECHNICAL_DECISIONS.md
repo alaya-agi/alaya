@@ -131,7 +131,7 @@ Implemented requirements (all covered by tests in `internal/storage/sqlite/migra
 - **Strict YAML multi-document rejection:** D5 amendment above; tested in `internal/config/config_test.go` (`TestValidationErrors`, `TestYAMLDocumentBoundary`). A trailing empty document is tolerated; any second document with content is rejected.
 - **`capture.raw_payloads: false` default:** aligns with the "no secret capture by default" principle; `TestDefault` asserts false and `TestLoadFromFileResolvesPaths` covers explicit opt-in.
 - **Exclusive atomic config creation:** `config.CreateNew` (temp file + `os.Link` / `O_EXCL` fallback); tested by `TestCreateNewIsExclusiveAndAtomic`, `TestCreateNewConcurrent` and the CLI test `TestConcurrentInitCreatesConfigOnce` (all workers succeed, exactly one `created`, one shared instance ID, valid unchanged config, no temp files left).
-- **GitHub Actions CI:** `.github/workflows/ci.yml` on `ubuntu-latest` with `actions/setup-go@v5` (`go-version-file: go.mod`, module cache): `gofmt -l .` gate, `go vet ./...`, `go test ./... -count=1`, `go build ./...`, and `CGO_ENABLED=0` cross-compiles for windows/amd64, darwin/arm64 and linux/arm64.
+- **GitHub Actions CI:** `.github/workflows/ci.yml` on `ubuntu-latest` with `actions/setup-go@v5` (`go-version-file: go.mod`, module cache): `gofmt -l .` gate, `go vet ./...`, `go test ./... -count=1`, `go test -race ./... -count=1`, `go build ./...`, and `CGO_ENABLED=0` cross-compiles for windows/amd64, darwin/arm64, linux/amd64 and linux/arm64.
 
 ### D17 — Lifecycle event protocol and idempotency key
 

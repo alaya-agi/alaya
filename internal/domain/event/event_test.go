@@ -359,6 +359,9 @@ func TestComputeIdempotencyKeyCanonicalizesJSON(t *testing.T) {
 	base.Normalize()
 	base.Payload = json.RawMessage(`{"a":1,"b":{"x":true,"y":[1,2]},"s":"\u0061"}`)
 	key := event.ComputeIdempotencyKey(base)
+	if string(base.Payload) != `{"a":1,"b":{"x":true,"y":[1,2]},"s":"\u0061"}` {
+		t.Fatalf("ComputeIdempotencyKey modified the original payload: %s", base.Payload)
+	}
 
 	equivalent := []json.RawMessage{
 		json.RawMessage(`{ "b": { "y": [ 1, 2 ], "x": true }, "a": 1.0, "s": "a" }`),
