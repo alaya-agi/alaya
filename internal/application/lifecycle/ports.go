@@ -37,6 +37,10 @@ var (
 	ErrTaskConflict = errors.New("lifecycle: task conflict")
 	// ErrSessionConflict is returned instead of merging unrelated sessions.
 	ErrSessionConflict = errors.New("lifecycle: session conflict")
+	// ErrSessionLifecycleConflict is returned when occurrence times of session
+	// lifecycle events contradict the derived session state (for example a
+	// session.started event that occurred after the session ended).
+	ErrSessionLifecycleConflict = errors.New("lifecycle: session lifecycle conflict")
 	// ErrAgentConflict is returned instead of merging unrelated agents.
 	ErrAgentConflict = errors.New("lifecycle: agent conflict")
 )

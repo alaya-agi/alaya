@@ -22,6 +22,13 @@ import (
 // database without explicit permission (replace=false).
 var ErrTargetExists = errors.New("backup: target database already exists")
 
+// ErrExclusiveInstallUnsupported is returned when the target filesystem
+// cannot atomically install a restored database without overwriting an
+// existing one (for example because hard links are not supported). ALAYA
+// never falls back to an overwrite-capable rename for a no-replace restore;
+// callers must pass --replace explicitly or restore to a different path.
+var ErrExclusiveInstallUnsupported = errors.New("backup: atomic exclusive installation is not supported on this filesystem")
+
 // FileInfo describes a verified ALAYA database file on disk.
 type FileInfo struct {
 	Path              string `json:"path"`

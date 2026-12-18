@@ -3,11 +3,15 @@
 package event
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"math/big"
+	"sort"
 	"strings"
 	"time"
 )
@@ -165,11 +169,163 @@ func (e LifecycleEvent) Validate() error {
 	return nil
 }
 
+// CanonicalJSON returns a deterministic, compact JSON encoding of raw.
+//
+// Canonicalization semantics:
+//
+//   - An empty payload is the empty JSON object {}.
+//   - Insignificant whitespace is removed.
+//   - Object members are ordered lexicographically by key (UTF-8 byte order).
+//   - Array order is preserved.
+//   - Strings are re-encoded from their decoded values, so equivalent escape
+//     sequences (for example "\u0061" and "a") produce identical bytes.
+//   - Numbers are normalized to a canonical decimal form of
+//     <sign><significant digits>e<decimal exponent> with no leading or
+//     trailing zeros. Equivalent forms (1, 1.0, 1e0, 100e-2) are identical
+//     and distinct values stay distinct because numbers are never converted
+//     to floating point.
+//   - Invalid JSON, including trailing data after the first value, is
+//     rejected with an error.
+func CanonicalJSON(raw json.RawMessage) (json.RawMessage, error) {
+	if len(raw) == 0 {
+		return json.RawMessage("{}"), nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		return nil, fmt.Errorf("canonical JSON: %w", err)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		if err == nil {
+			return nil, fmt.Errorf("canonical JSON: unexpected trailing data")
+		}
+		return nil, fmt.Errorf("canonical JSON: %w", err)
+	}
+	var buf bytes.Buffer
+	if err := writeCanonicalJSON(&buf, value); err != nil {
+		return nil, err
+	}
+	return json.RawMessage(buf.Bytes()), nil
+}
+
+func writeCanonicalJSON(buf *bytes.Buffer, value any) error {
+	switch v := value.(type) {
+	case nil:
+		buf.WriteString("null")
+	case bool:
+		if v {
+			buf.WriteString("true")
+		} else {
+			buf.WriteString("false")
+		}
+	case string:
+		encoded, err := json.Marshal(v)
+		if err != nil {
+			return fmt.Errorf("canonical JSON: encode string: %w", err)
+		}
+		buf.Write(encoded)
+	case json.Number:
+		canonical, err := canonicalNumber(string(v))
+		if err != nil {
+			return err
+		}
+		buf.WriteString(canonical)
+	case []any:
+		buf.WriteByte('[')
+		for i, item := range v {
+			if i > 0 {
+				buf.WriteByte(',')
+			}
+			if err := writeCanonicalJSON(buf, item); err != nil {
+				return err
+			}
+		}
+		buf.WriteByte(']')
+	case map[string]any:
+		keys := make([]string, 0, len(v))
+		for key := range v {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		buf.WriteByte('{')
+		for i, key := range keys {
+			if i > 0 {
+				buf.WriteByte(',')
+			}
+			encodedKey, err := json.Marshal(key)
+			if err != nil {
+				return fmt.Errorf("canonical JSON: encode object key: %w", err)
+			}
+			buf.Write(encodedKey)
+			buf.WriteByte(':')
+			if err := writeCanonicalJSON(buf, v[key]); err != nil {
+				return err
+			}
+		}
+		buf.WriteByte('}')
+	default:
+		return fmt.Errorf("canonical JSON: unsupported value type %T", value)
+	}
+	return nil
+}
+
+// canonicalNumber normalizes a valid JSON number literal to
+// <sign><significant digits>e<decimal exponent>. It works on the decimal
+// digits directly so no precision is lost for large integers.
+func canonicalNumber(literal string) (string, error) {
+	s := literal
+	negative := false
+	if strings.HasPrefix(s, "-") {
+		negative = true
+		s = s[1:]
+	}
+	exp := new(big.Int)
+	if idx := strings.IndexAny(s, "eE"); idx >= 0 {
+		expPart := strings.TrimPrefix(s[idx+1:], "+")
+		if _, ok := exp.SetString(expPart, 10); !ok {
+			return "", fmt.Errorf("canonical JSON: invalid number %q", literal)
+		}
+		s = s[:idx]
+	}
+	fracLen := 0
+	if idx := strings.IndexByte(s, '.'); idx >= 0 {
+		fracLen = len(s) - idx - 1
+		s = s[:idx] + s[idx+1:]
+	}
+	if fracLen > 0 {
+		exp.Sub(exp, big.NewInt(int64(fracLen)))
+	}
+	digits := strings.TrimLeft(s, "0")
+	if digits == "" {
+		// Every representation of zero canonicalizes to "0", including -0.
+		return "0", nil
+	}
+	trimmed := strings.TrimRight(digits, "0")
+	if stripped := len(digits) - len(trimmed); stripped > 0 {
+		exp.Add(exp, big.NewInt(int64(stripped)))
+		digits = trimmed
+	}
+	sign := ""
+	if negative {
+		sign = "-"
+	}
+	return sign + digits + "e" + exp.String(), nil
+}
+
 // ComputeIdempotencyKey derives a deterministic key from the logical identity
 // of an event: source, agent, session, task, type, occurrence time,
-// correlation ID and payload. It deliberately excludes the event ID,
-// observation time, reliability, metadata and raw provider event so retries of
-// the same occurrence deduplicate even when re-observed or re-normalized.
+// correlation ID and canonicalized payload. It deliberately excludes the event
+// ID, observation time, reliability, metadata and raw provider event so
+// retries of the same occurrence deduplicate even when re-observed or
+// re-normalized.
+//
+// The payload is hashed in canonical JSON form (see CanonicalJSON) so
+// semantically identical payloads with different whitespace, object key order
+// or equivalent number representations produce the same key. The event's
+// stored Payload is never modified here. If the payload is not valid JSON the
+// raw bytes are hashed instead; LifecycleEvent.Validate rejects such events
+// before they can be persisted.
 func ComputeIdempotencyKey(e LifecycleEvent) string {
 	h := sha256.New()
 	write := func(s string) {
@@ -190,6 +346,10 @@ func ComputeIdempotencyKey(e LifecycleEvent) string {
 	if len(payload) == 0 {
 		payload = json.RawMessage("{}")
 	}
-	write(string(payload))
+	canonical, err := CanonicalJSON(payload)
+	if err != nil {
+		canonical = payload
+	}
+	write(string(canonical))
 	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }

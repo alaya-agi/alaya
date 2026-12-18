@@ -13,6 +13,7 @@ import (
 
 	"github.com/alaya-agi/alaya/internal/application/lifecycle"
 	"github.com/alaya-agi/alaya/internal/domain/event"
+	"github.com/alaya-agi/alaya/internal/domain/session"
 	"github.com/alaya-agi/alaya/internal/domain/task"
 	"github.com/alaya-agi/alaya/internal/storage/sqlite"
 	"github.com/alaya-agi/alaya/migrations"
@@ -98,6 +99,21 @@ func (e *testEnv) tasks(filter lifecycle.TaskFilter) []task.Task {
 		e.t.Fatalf("list tasks: %v", err)
 	}
 	return items
+}
+
+func (e *testEnv) session(id string) session.Session {
+	e.t.Helper()
+	items, err := e.query.ListSessions(context.Background(), lifecycle.SessionFilter{Limit: 1000})
+	if err != nil {
+		e.t.Fatalf("list sessions: %v", err)
+	}
+	for _, item := range items {
+		if item.ID == id {
+			return item
+		}
+	}
+	e.t.Fatalf("session %q not found", id)
+	return session.Session{}
 }
 
 func TestIngestPersistsDomainAndLifecycle(t *testing.T) {
@@ -1046,5 +1062,402 @@ func TestRawPayloadPolicyControlsPersistence(t *testing.T) {
 	dup := env.mustIngest(retry)
 	if !dup.Duplicate || dup.Event.ID != res.Event.ID || len(dup.Event.RawEvent) != 0 {
 		t.Errorf("duplicate under disabled raw policy = %+v", dup)
+	}
+}
+
+func TestSessionOutOfOrderEvents(t *testing.T) {
+	env := newTestEnv(t)
+
+	started := baseEvent()
+	started.SessionID = "session-ooo"
+	started.EventType = event.EventSessionStarted
+	started.OccurredAt = at(10, 0)
+	started.Payload = json.RawMessage(`{"phase":"start"}`)
+
+	ended := baseEvent()
+	ended.SessionID = "session-ooo"
+	ended.EventType = event.EventSessionEnded
+	ended.OccurredAt = at(11, 0)
+	ended.Payload = json.RawMessage(`{"phase":"end"}`)
+
+	// Arrival order is the reverse of occurrence order: session.ended arrives
+	// first, then the earlier session.started.
+	first := env.mustIngest(ended)
+	if first.Duplicate || first.Event.EventType != event.EventSessionEnded {
+		t.Fatalf("first ingest = %+v", first)
+	}
+	mid := env.session("session-ooo")
+	if mid.Status != session.StatusEnded || mid.EndedAt == nil || !mid.EndedAt.Equal(at(11, 0)) {
+		t.Fatalf("session after ended-first = %+v", mid)
+	}
+
+	second := env.mustIngest(started)
+	if second.Duplicate {
+		t.Fatal("late session.started was treated as duplicate")
+	}
+	if second.Event.SessionID != "session-ooo" || second.Event.TaskID != "" {
+		t.Errorf("late started event = %+v", second.Event)
+	}
+
+	// The derived session stays ended, never reopens, and obtains the correct
+	// occurrence-time bounds.
+	final := env.session("session-ooo")
+	if final.Status != session.StatusEnded {
+		t.Errorf("session status = %q, want ended (late start must not reopen)", final.Status)
+	}
+	if !final.StartedAt.Equal(at(10, 0)) {
+		t.Errorf("StartedAt = %v, want %v", final.StartedAt, at(10, 0))
+	}
+	if final.EndedAt == nil || !final.EndedAt.Equal(at(11, 0)) {
+		t.Errorf("EndedAt = %v, want %v", final.EndedAt, at(11, 0))
+	}
+	if err := final.Validate(); err != nil {
+		t.Errorf("derived session invalid: %v", err)
+	}
+
+	// Both immutable events are preserved in history with their occurrence
+	// times and payloads intact.
+	events := env.events(lifecycle.EventFilter{SessionID: "session-ooo", Limit: 100})
+	if len(events) != 2 {
+		t.Fatalf("events = %d, want 2", len(events))
+	}
+	byType := map[event.EventType]event.LifecycleEvent{}
+	for _, evt := range events {
+		byType[evt.EventType] = evt
+	}
+	if got := byType[event.EventSessionStarted]; !got.OccurredAt.Equal(at(10, 0)) || string(got.Payload) != `{"phase":"start"}` {
+		t.Errorf("stored started event = %+v", got)
+	}
+	if got := byType[event.EventSessionEnded]; !got.OccurredAt.Equal(at(11, 0)) || string(got.Payload) != `{"phase":"end"}` {
+		t.Errorf("stored ended event = %+v", got)
+	}
+}
+
+func TestSessionStartedAfterEnded(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+
+	started := baseEvent()
+	started.SessionID = "session-conflict"
+	started.EventType = event.EventSessionStarted
+	started.OccurredAt = at(10, 0)
+	started.Payload = json.RawMessage(`{}`)
+	ended := baseEvent()
+	ended.SessionID = "session-conflict"
+	ended.EventType = event.EventSessionEnded
+	ended.OccurredAt = at(11, 0)
+	ended.Payload = json.RawMessage(`{}`)
+	env.mustIngest(started)
+	env.mustIngest(ended)
+
+	// A start whose occurrence time is after the recorded end conflicts.
+	conflicting := baseEvent()
+	conflicting.ID = "evt-conflict-start"
+	conflicting.SessionID = "session-conflict"
+	conflicting.EventType = event.EventSessionStarted
+	conflicting.OccurredAt = at(12, 0)
+	conflicting.Payload = json.RawMessage(`{"late":true}`)
+	_, err := env.ingest.Ingest(ctx, conflicting)
+	if !errors.Is(err, lifecycle.ErrSessionLifecycleConflict) {
+		t.Fatalf("error = %v, want ErrSessionLifecycleConflict", err)
+	}
+	if !errors.Is(err, session.ErrLifecycleConflict) {
+		t.Fatalf("error = %v, want domain session.ErrLifecycleConflict", err)
+	}
+	sess := env.session("session-conflict")
+	if sess.Status != session.StatusEnded || !sess.StartedAt.Equal(at(10, 0)) || sess.EndedAt == nil || !sess.EndedAt.Equal(at(11, 0)) {
+		t.Errorf("session after rejected start = %+v", sess)
+	}
+	if got := len(env.events(lifecycle.EventFilter{SessionID: "session-conflict", Limit: 100})); got != 2 {
+		t.Errorf("events = %d, want 2 (conflicting event must not be persisted)", got)
+	}
+
+	// Even when only session.ended has been observed, a later start that
+	// occurred after that end is still a conflict.
+	endedFirst := baseEvent()
+	endedFirst.SessionID = "session-ended-first"
+	endedFirst.EventType = event.EventSessionEnded
+	endedFirst.OccurredAt = at(11, 0)
+	endedFirst.Payload = json.RawMessage(`{}`)
+	env.mustIngest(endedFirst)
+	conflicting2 := baseEvent()
+	conflicting2.ID = "evt-conflict-start-2"
+	conflicting2.SessionID = "session-ended-first"
+	conflicting2.EventType = event.EventSessionStarted
+	conflicting2.OccurredAt = at(12, 0)
+	conflicting2.Payload = json.RawMessage(`{"late":true}`)
+	if _, err := env.ingest.Ingest(ctx, conflicting2); !errors.Is(err, lifecycle.ErrSessionLifecycleConflict) {
+		t.Fatalf("ended-first conflict error = %v, want ErrSessionLifecycleConflict", err)
+	}
+	sess2 := env.session("session-ended-first")
+	if sess2.Status != session.StatusEnded || sess2.EndedAt == nil || !sess2.EndedAt.Equal(at(11, 0)) {
+		t.Errorf("ended-first session changed = %+v", sess2)
+	}
+	if got := len(env.events(lifecycle.EventFilter{SessionID: "session-ended-first", Limit: 100})); got != 1 {
+		t.Errorf("ended-first events = %d, want 1", got)
+	}
+}
+
+func TestSessionEndedBeforeStarted(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+
+	started := baseEvent()
+	started.SessionID = "session-end-before-start"
+	started.EventType = event.EventSessionStarted
+	started.OccurredAt = at(10, 0)
+	started.Payload = json.RawMessage(`{}`)
+	env.mustIngest(started)
+
+	// An end that occurred before the known start is a genuine conflict.
+	conflicting := baseEvent()
+	conflicting.ID = "evt-early-end"
+	conflicting.SessionID = "session-end-before-start"
+	conflicting.EventType = event.EventSessionEnded
+	conflicting.OccurredAt = at(9, 0)
+	conflicting.Payload = json.RawMessage(`{"early":true}`)
+	_, err := env.ingest.Ingest(ctx, conflicting)
+	if !errors.Is(err, lifecycle.ErrSessionLifecycleConflict) || !errors.Is(err, session.ErrLifecycleConflict) {
+		t.Fatalf("error = %v, want ErrSessionLifecycleConflict wrapping session.ErrLifecycleConflict", err)
+	}
+
+	sess := env.session("session-end-before-start")
+	if sess.Status != session.StatusActive || sess.EndedAt != nil || !sess.StartedAt.Equal(at(10, 0)) {
+		t.Errorf("session after rejected end = %+v", sess)
+	}
+	if got := len(env.events(lifecycle.EventFilter{SessionID: "session-end-before-start", Limit: 100})); got != 1 {
+		t.Errorf("events = %d, want 1", got)
+	}
+
+	// An end at the same occurrence time as the start is not a conflict.
+	zeroDuration := baseEvent()
+	zeroDuration.SessionID = "session-zero"
+	zeroDuration.EventType = event.EventSessionEnded
+	zeroDuration.OccurredAt = at(10, 0)
+	zeroDuration.Payload = json.RawMessage(`{}`)
+	env.mustIngest(zeroDuration)
+	sameStart := baseEvent()
+	sameStart.SessionID = "session-zero"
+	sameStart.EventType = event.EventSessionStarted
+	sameStart.OccurredAt = at(10, 0)
+	sameStart.Payload = json.RawMessage(`{"same":true}`)
+	env.mustIngest(sameStart)
+	zero := env.session("session-zero")
+	if zero.Status != session.StatusEnded || !zero.StartedAt.Equal(at(10, 0)) || zero.EndedAt == nil || !zero.EndedAt.Equal(at(10, 0)) {
+		t.Errorf("zero-duration session = %+v", zero)
+	}
+}
+
+func TestSessionDuplicateLifecycleEvents(t *testing.T) {
+	env := newTestEnv(t)
+
+	start := baseEvent()
+	start.SessionID = "session-dup"
+	start.EventType = event.EventSessionStarted
+	start.OccurredAt = at(10, 0)
+	start.Payload = json.RawMessage(`{"n":1}`)
+	first := env.mustIngest(start)
+	if first.Duplicate {
+		t.Fatal("first started ingest was duplicate")
+	}
+
+	// Exact redelivery deduplicates by idempotency key and writes nothing.
+	retry := env.mustIngest(start)
+	if !retry.Duplicate || retry.Event.ID != first.Event.ID {
+		t.Errorf("exact retry = %+v, want duplicate of %s", retry, first.Event.ID)
+	}
+
+	// A second session.started event with the same occurrence time but a
+	// distinct event identity is preserved in history without moving state.
+	startDup := start
+	startDup.ID = "evt-dup-start"
+	startDup.Payload = json.RawMessage(`{"n":2}`)
+	startDupRes := env.mustIngest(startDup)
+	if startDupRes.Duplicate {
+		t.Fatal("distinct duplicate-shaped started event was deduplicated")
+	}
+	sess := env.session("session-dup")
+	if sess.Status != session.StatusActive || !sess.StartedAt.Equal(at(10, 0)) || sess.EndedAt != nil {
+		t.Errorf("session after duplicate start = %+v", sess)
+	}
+	if got := len(env.events(lifecycle.EventFilter{SessionID: "session-dup", Limit: 100})); got != 2 {
+		t.Errorf("events after duplicate start = %d, want 2", got)
+	}
+
+	end := baseEvent()
+	end.SessionID = "session-dup"
+	end.EventType = event.EventSessionEnded
+	end.OccurredAt = at(11, 0)
+	end.Payload = json.RawMessage(`{}`)
+	endRes := env.mustIngest(end)
+	if endRes.Duplicate {
+		t.Fatal("first ended ingest was duplicate")
+	}
+	endRetry := env.mustIngest(end)
+	if !endRetry.Duplicate || endRetry.Event.ID != endRes.Event.ID {
+		t.Errorf("exact ended retry = %+v", endRetry)
+	}
+	// A second ended event, even with a later occurrence time, preserves the
+	// first terminal status and timestamp while remaining in history.
+	endDup := end
+	endDup.ID = "evt-dup-end"
+	endDup.OccurredAt = at(11, 5)
+	endDup.Payload = json.RawMessage(`{"duplicate":true}`)
+	if res := env.mustIngest(endDup); res.Duplicate {
+		t.Fatal("distinct duplicate-shaped ended event was deduplicated")
+	}
+	sess = env.session("session-dup")
+	if sess.Status != session.StatusEnded || sess.EndedAt == nil || !sess.EndedAt.Equal(at(11, 0)) {
+		t.Errorf("session after duplicate end = %+v", sess)
+	}
+
+	// A duplicate started event arriving after the end must not reopen it.
+	lateStart := start
+	lateStart.ID = "evt-dup-start-late"
+	lateStart.Payload = json.RawMessage(`{"n":3}`)
+	if res := env.mustIngest(lateStart); res.Duplicate {
+		t.Fatal("late duplicate-shaped started event was deduplicated")
+	}
+	sess = env.session("session-dup")
+	if sess.Status != session.StatusEnded || !sess.StartedAt.Equal(at(10, 0)) || sess.EndedAt == nil || !sess.EndedAt.Equal(at(11, 0)) {
+		t.Errorf("session after late duplicate start = %+v", sess)
+	}
+	if err := sess.Validate(); err != nil {
+		t.Errorf("session invalid: %v", err)
+	}
+
+	// Every distinct event is stored: two starts, two ends, and the late start.
+	events := env.events(lifecycle.EventFilter{SessionID: "session-dup", Limit: 100})
+	if len(events) != 5 {
+		t.Errorf("events = %d, want 5", len(events))
+	}
+}
+
+func TestTaskTerminalStateMatchesSessionSemantics(t *testing.T) {
+	env := newTestEnv(t)
+
+	// Task first observed through task.completed: a late task.started and a
+	// late task.failed must neither reopen it nor overwrite the first terminal
+	// timestamp.
+	completed := baseEvent()
+	completed.SessionID = "session-task-first"
+	completed.TaskID = "task-first-terminal"
+	completed.EventType = event.EventTaskCompleted
+	completed.OccurredAt = at(11, 0)
+	completed.Payload = json.RawMessage(`{"title":"Ordered task"}`)
+	env.mustIngest(completed)
+
+	lateStarted := baseEvent()
+	lateStarted.SessionID = "session-task-first"
+	lateStarted.TaskID = "task-first-terminal"
+	lateStarted.EventType = event.EventTaskStarted
+	lateStarted.OccurredAt = at(10, 0)
+	lateStarted.Payload = json.RawMessage(`{}`)
+	env.mustIngest(lateStarted)
+
+	lateFailed := baseEvent()
+	lateFailed.SessionID = "session-task-first"
+	lateFailed.TaskID = "task-first-terminal"
+	lateFailed.EventType = event.EventTaskFailed
+	lateFailed.OccurredAt = at(12, 0)
+	lateFailed.Payload = json.RawMessage(`{}`)
+	env.mustIngest(lateFailed)
+
+	tasks := env.tasks(lifecycle.TaskFilter{SessionID: "session-task-first"})
+	if len(tasks) != 1 {
+		t.Fatalf("tasks = %+v, want 1", tasks)
+	}
+	if tasks[0].Status != task.StatusCompleted || tasks[0].CompletedAt == nil || !tasks[0].CompletedAt.Equal(at(11, 0)) {
+		t.Errorf("terminal task regressed: %+v", tasks[0])
+	}
+	if tasks[0].Title != "Ordered task" {
+		t.Errorf("task title = %q, want unchanged from first event", tasks[0].Title)
+	}
+	if got := len(env.events(lifecycle.EventFilter{TaskID: "task-first-terminal", Limit: 100})); got != 3 {
+		t.Errorf("task events = %d, want 3 (late events are preserved)", got)
+	}
+
+	// Active task completed normally: late non-terminal and terminal events
+	// never revert the terminal state or change the first terminal timestamp.
+	started := baseEvent()
+	started.SessionID = "session-task-second"
+	started.TaskID = "task-normal"
+	started.EventType = event.EventTaskStarted
+	started.OccurredAt = at(10, 0)
+	started.Payload = json.RawMessage(`{"title":"Normal task"}`)
+	env.mustIngest(started)
+	done := baseEvent()
+	done.SessionID = "session-task-second"
+	done.TaskID = "task-normal"
+	done.EventType = event.EventTaskCompleted
+	done.OccurredAt = at(11, 0)
+	done.Payload = json.RawMessage(`{}`)
+	env.mustIngest(done)
+	stale := baseEvent()
+	stale.SessionID = "session-task-second"
+	stale.TaskID = "task-normal"
+	stale.EventType = event.EventTaskStarted
+	stale.OccurredAt = at(10, 30)
+	stale.Payload = json.RawMessage(`{}`)
+	env.mustIngest(stale)
+	abort := baseEvent()
+	abort.SessionID = "session-task-second"
+	abort.TaskID = "task-normal"
+	abort.EventType = event.EventTaskAborted
+	abort.OccurredAt = at(12, 0)
+	abort.Payload = json.RawMessage(`{}`)
+	env.mustIngest(abort)
+
+	tasks = env.tasks(lifecycle.TaskFilter{SessionID: "session-task-second"})
+	if len(tasks) != 1 || tasks[0].Status != task.StatusCompleted || tasks[0].CompletedAt == nil || !tasks[0].CompletedAt.Equal(at(11, 0)) {
+		t.Errorf("completed task after stale events = %+v", tasks)
+	}
+}
+
+func TestCanonicalJSONIdempotencyAcrossRepresentations(t *testing.T) {
+	env := newTestEnv(t)
+
+	firstEvt := baseEvent()
+	firstEvt.SessionID = "session-canon"
+	firstEvt.EventType = event.EventTaskStarted
+	firstEvt.OccurredAt = at(10, 0)
+	firstEvt.Payload = json.RawMessage(`{"b": 2, "a": {"y": [1, 2], "x": 1.0}}`)
+	first := env.mustIngest(firstEvt)
+	if first.Duplicate {
+		t.Fatal("first ingest was duplicate")
+	}
+	if string(first.Event.Payload) != string(firstEvt.Payload) {
+		t.Errorf("stored payload was rewritten: %s, want %s", first.Event.Payload, firstEvt.Payload)
+	}
+
+	retry := firstEvt
+	retry.ID = "evt-canon-retry"
+	retry.ObservedAt = at(10, 5)
+	retry.Payload = json.RawMessage(`{"a":{"x":1,"y":[1e0,2e0]},"b":2.0}`)
+	second := env.mustIngest(retry)
+	if !second.Duplicate {
+		t.Fatal("semantically equivalent JSON payload was not deduplicated")
+	}
+	if second.Event.ID != first.Event.ID || second.Event.IdempotencyKey != first.Event.IdempotencyKey {
+		t.Errorf("duplicate returned %+v, want stored event %s", second.Event, first.Event.ID)
+	}
+	if string(second.Event.Payload) != string(firstEvt.Payload) {
+		t.Errorf("duplicate changed stored payload: %s", second.Event.Payload)
+	}
+	if got := len(env.events(lifecycle.EventFilter{SessionID: "session-canon", Limit: 100})); got != 1 {
+		t.Errorf("events = %d, want 1", got)
+	}
+
+	// A different semantic payload (array order matters) is a new event even
+	// with identical logical identity fields.
+	other := firstEvt
+	other.ID = "evt-canon-other"
+	other.Payload = json.RawMessage(`{"a":{"x":1,"y":[2,1]},"b":2}`)
+	third := env.mustIngest(other)
+	if third.Duplicate {
+		t.Fatal("semantically different payload was deduplicated")
+	}
+	if got := len(env.events(lifecycle.EventFilter{SessionID: "session-canon", Limit: 100})); got != 2 {
+		t.Errorf("events after distinct payload = %d, want 2", got)
 	}
 }

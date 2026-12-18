@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -650,5 +651,187 @@ func TestServiceEdgeCasesWithFakeStore(t *testing.T) {
 	}
 	if store.restoreSource != "backup.db" || store.restoreTarget != dbPath || !store.restoreFlag {
 		t.Errorf("RestoreFile args = source %q target %q replace %v", store.restoreSource, store.restoreTarget, store.restoreFlag)
+	}
+}
+
+func TestRestoreNoReplaceExistingTarget(t *testing.T) {
+	ctx := context.Background()
+	env := newDataEnv(t, migrations.FS)
+	env.seed()
+	created, err := env.service.Create(ctx)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	env.close()
+
+	before, err := os.ReadFile(env.dbPath)
+	if err != nil {
+		t.Fatalf("read target db: %v", err)
+	}
+	svc := backup.NewService(sqlite.NewBackupEngine(nil, testBusyTimeout, migrations.FS), env.backupDir, env.dbPath)
+	_, err = svc.Restore(ctx, created.Path, false)
+	if !errors.Is(err, backup.ErrTargetExists) {
+		t.Fatalf("Restore(replace=false) error = %v, want ErrTargetExists", err)
+	}
+	after, err := os.ReadFile(env.dbPath)
+	if err != nil {
+		t.Fatalf("read target db after refused restore: %v", err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Error("refused restore modified the existing database file")
+	}
+	assertNoStagedFiles(t, env.dataDir)
+
+	// The target is still a healthy database with its original contents.
+	env.open(migrations.FS)
+	if got := len(env.listEvents()); got != 3 {
+		t.Errorf("events after refused restore = %d, want 3", got)
+	}
+}
+
+func TestRestoreConcurrentNoReplace(t *testing.T) {
+	ctx := context.Background()
+	env := newDataEnv(t, migrations.FS)
+	env.seed()
+	created, err := env.service.Create(ctx)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	env.close()
+
+	const rounds = 3
+	const workers = 8
+	for round := 0; round < rounds; round++ {
+		targetDir := filepath.Join(t.TempDir(), "concurrent")
+		target := filepath.Join(targetDir, "alaya.db")
+		svc := backup.NewService(
+			sqlite.NewBackupEngine(nil, testBusyTimeout, migrations.FS),
+			filepath.Join(t.TempDir(), "backups"),
+			target,
+		)
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		errs := make([]error, workers)
+		results := make([]backup.RestoreResult, workers)
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				<-start
+				results[idx], errs[idx] = svc.Restore(ctx, created.Path, false)
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+
+		successes := 0
+		for i := 0; i < workers; i++ {
+			switch {
+			case errs[i] == nil:
+				successes++
+				if results[i].Replaced {
+					t.Errorf("round %d worker %d reported Replaced=true for a fresh target", round, i)
+				}
+			case errors.Is(errs[i], backup.ErrTargetExists):
+			default:
+				t.Fatalf("round %d worker %d unexpected error: %v", round, i, errs[i])
+			}
+		}
+		if successes != 1 {
+			t.Fatalf("round %d successes = %d, want exactly 1 (concurrent no-replace restores must never overwrite)", round, successes)
+		}
+		assertNoStagedFiles(t, targetDir)
+
+		info, err := sqlite.NewBackupEngine(nil, testBusyTimeout, migrations.FS).VerifyFile(ctx, target)
+		if err != nil {
+			t.Fatalf("round %d verify installed target: %v", round, err)
+		}
+		if info.SchemaVersion != 2 || info.LatestVersion != 2 || info.PendingMigrations != 0 {
+			t.Errorf("round %d installed info = %+v", round, info)
+		}
+		db := openSQLite(t, target, false)
+		events, err := lifecycle.NewQueryService(sqlite.NewLifecycleStore(db)).ListEvents(ctx, lifecycle.EventFilter{Limit: 100})
+		if err != nil || len(events) != 3 {
+			t.Errorf("round %d restored events = %d, err = %v, want 3", round, len(events), err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatalf("round %d close target: %v", round, err)
+		}
+	}
+}
+
+func TestRestoreFailurePreservesExistingDatabase(t *testing.T) {
+	ctx := context.Background()
+	env := newDataEnv(t, migrations.FS)
+	env.seed()
+	env.close()
+
+	before, err := os.ReadFile(env.dbPath)
+	if err != nil {
+		t.Fatalf("read existing db: %v", err)
+	}
+	// A sidecar file next to the existing database must survive every failure
+	// that happens before installation.
+	sidecar := env.dbPath + "-journal"
+	if err := os.WriteFile(sidecar, []byte("stale-journal-marker"), 0o600); err != nil {
+		t.Fatalf("write sidecar marker: %v", err)
+	}
+
+	// Build a schema-v1 backup (only migration 0001 + instance metadata).
+	body0001, err := fs.ReadFile(migrations.FS, "0001_init.sql")
+	if err != nil {
+		t.Fatalf("read 0001_init.sql: %v", err)
+	}
+	only0001 := fstest.MapFS{"0001_init.sql": &fstest.MapFile{Data: body0001}}
+	legacyPath := filepath.Join(t.TempDir(), "legacy.db")
+	legacyDB := openSQLite(t, legacyPath, true)
+	if _, err := sqlite.Apply(ctx, legacyDB, only0001, nil); err != nil {
+		t.Fatalf("apply 0001: %v", err)
+	}
+	if _, _, _, err := sqlite.EnsureInstance(ctx, legacyDB, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatalf("EnsureInstance: %v", err)
+	}
+	legacyBackup := filepath.Join(t.TempDir(), "legacy-backup.db")
+	if err := sqlite.NewBackupEngine(legacyDB, testBusyTimeout, only0001).BackupTo(ctx, legacyBackup); err != nil {
+		t.Fatalf("backup legacy db: %v", err)
+	}
+	if err := legacyDB.Close(); err != nil {
+		t.Fatalf("close legacy db: %v", err)
+	}
+
+	// A broken migration makes the staged migration step fail after the
+	// backup was verified and copied, with replace=true on an existing target.
+	brokenFS := overlayFS(t, map[string]string{"0002_lifecycle_core.sql": "CREATE TABLE broken ("})
+	svc := backup.NewService(sqlite.NewBackupEngine(nil, testBusyTimeout, brokenFS), env.backupDir, env.dbPath)
+	if _, err := svc.Restore(ctx, legacyBackup, true); err == nil {
+		t.Fatal("restore with broken staged migration succeeded")
+	} else if !strings.Contains(err.Error(), "migrate staged database") {
+		t.Fatalf("unexpected restore error: %v", err)
+	}
+
+	after, err := os.ReadFile(env.dbPath)
+	if err != nil {
+		t.Fatalf("read existing db after failed restore: %v", err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Error("failed restore modified the existing database bytes")
+	}
+	if got, err := os.ReadFile(sidecar); err != nil || string(got) != "stale-journal-marker" {
+		t.Errorf("failed restore touched existing sidecar: content=%q err=%v", got, err)
+	}
+	assertNoStagedFiles(t, env.dataDir)
+
+	// Remove the marker so SQLite opens the existing database normally, then
+	// confirm it is still healthy and complete.
+	if err := os.Remove(sidecar); err != nil {
+		t.Fatalf("remove sidecar marker: %v", err)
+	}
+	env.open(migrations.FS)
+	if got := len(env.listEvents()); got != 3 {
+		t.Errorf("existing database events after failed restore = %d, want 3", got)
+	}
+	status, err := sqlite.Status(ctx, env.db, migrations.FS)
+	if err != nil || status.CurrentVersion != 2 || status.LatestVersion != 2 || len(status.Pending) != 0 {
+		t.Errorf("existing database status after failed restore = %+v, err = %v", status, err)
 	}
 }

@@ -62,8 +62,13 @@ func newBackupRestoreCmd(e *env) *cobra.Command {
 		Use:   "restore <file>",
 		Short: "Restore the database from a backup file",
 		Long: "restore validates <file> read-only, applies pending migrations to a staged\n" +
-			"copy, installs it atomically and verifies the resulting database.\n\n" +
-			"An existing database is never overwritten unless --replace is passed.",
+			"copy, verifies it and installs the result atomically.\n\n" +
+			"An existing database is never overwritten unless --replace is passed.\n" +
+			"Stop every ALAYA process that has the target database open before\n" +
+			"restoring. Without --replace the install is a single exclusive atomic\n" +
+			"operation; if the filesystem cannot guarantee that (for example hard\n" +
+			"links are unsupported) restore fails explicitly instead of falling back\n" +
+			"to an overwrite-capable rename.",
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -82,6 +87,9 @@ func newBackupRestoreCmd(e *env) *cobra.Command {
 			if err != nil {
 				if errors.Is(err, backup.ErrTargetExists) {
 					return fmt.Errorf("%w\nhint: pass --replace to overwrite the existing database (consider running \"alaya backup create\" first)", err)
+				}
+				if errors.Is(err, backup.ErrExclusiveInstallUnsupported) {
+					return fmt.Errorf("%w\nhint: this filesystem cannot install the database atomically without overwriting; stop other ALAYA processes and pass --replace, or restore to a different path", err)
 				}
 				return err
 			}

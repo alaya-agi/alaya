@@ -27,6 +27,10 @@ type BackupEngine struct {
 	db          *sql.DB
 	busyTimeout time.Duration
 	migrations  fs.FS
+	// linkFile installs a verified staged file exclusively. It is nil by
+	// default (os.Link) and exists so tests can simulate filesystems where
+	// hard links are unavailable.
+	linkFile func(oldname, newname string) error
 }
 
 // NewBackupEngine creates a backup engine. db may be nil when only VerifyFile
@@ -136,7 +140,24 @@ func (e *BackupEngine) VerifyFile(ctx context.Context, path string) (backup.File
 
 // RestoreFile validates sourcePath, stages a copy next to targetPath, applies
 // pending migrations, verifies the staged copy and installs it atomically.
-// Any failure before installation leaves an existing target database untouched.
+// Any failure before installation leaves an existing target database and its
+// sidecar files untouched.
+//
+// Without replace=true the installation is an atomic exclusive operation
+// (hard link) that fails with backup.ErrTargetExists if the target appeared
+// concurrently. There is deliberately no Stat+Rename fallback: rename replaces
+// an existing destination and would reintroduce a TOCTOU overwrite race. If
+// the filesystem cannot create hard links the restore fails explicitly with
+// backup.ErrExclusiveInstallUnsupported.
+//
+// Restore is a maintenance operation: every ALAYA process (and any other
+// process) that has the target database open must be stopped first. Replacing
+// a database file that another process still has open leaves that process on
+// the old file: on Windows the rename may fail outright, while on Unix it can
+// succeed and the old process may continue writing stale WAL/SHM sidecars
+// next to the restored database. The restored database is a single-file
+// rollback-journal database; sidecars of the previous database are removed
+// only after installation succeeds.
 func (e *BackupEngine) RestoreFile(ctx context.Context, sourcePath, targetPath string, replace bool) (backup.RestoreResult, error) {
 	if e.migrations == nil {
 		return backup.RestoreResult{}, errors.New("sqlite: migrations filesystem is nil")
@@ -167,6 +188,21 @@ func (e *BackupEngine) RestoreFile(ctx context.Context, sourcePath, targetPath s
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return backup.RestoreResult{}, fmt.Errorf("sqlite: inspect target database %s: %w", targetAbs, err)
+	}
+
+	// Installing a fresh database next to orphaned sidecar files would let
+	// SQLite replay a stale WAL or hot journal against the restored file.
+	// Refuse without touching anything; the operator must confirm no process
+	// is using the sidecars and remove them first.
+	if !targetExisted {
+		for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+			sidecar := targetAbs + suffix
+			if _, err := os.Stat(sidecar); err == nil {
+				return backup.RestoreResult{}, fmt.Errorf("sqlite: cannot restore %s: stale sidecar %s exists without a database file; confirm no ALAYA process is using it and remove it first", targetAbs, sidecar)
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return backup.RestoreResult{}, fmt.Errorf("sqlite: inspect sidecar %s: %w", sidecar, err)
+			}
+		}
 	}
 
 	// Validate the backup file read-only before staging.
@@ -254,33 +290,28 @@ func (e *BackupEngine) RestoreFile(ctx context.Context, sourcePath, targetPath s
 		return backup.RestoreResult{}, fmt.Errorf("sqlite: verify staged database: %d pending migration(s) remain", stagedInfo.PendingMigrations)
 	}
 
-	// Remove stale sidecars of the old target so they cannot be applied to the
-	// restored database.
-	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
-		if err := os.Remove(targetAbs + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return backup.RestoreResult{}, fmt.Errorf("sqlite: remove stale sidecar %s%s: %w", targetAbs, suffix, err)
-		}
-	}
-
+	// Install the verified staged database. Both branches are single atomic
+	// file-system operations. A restore without --replace (or to a target that
+	// did not exist when restore started) only ever uses the exclusive link
+	// path; there is no rename fallback.
 	if replace && targetExisted {
 		if err := os.Rename(stagedPath, targetAbs); err != nil {
-			return backup.RestoreResult{}, fmt.Errorf("sqlite: install restored database at %s: %w", targetAbs, err)
+			return backup.RestoreResult{}, fmt.Errorf("sqlite: replace database at %s: %w", targetAbs, err)
 		}
 	} else {
-		// Exclusive install: fail if another process created the target in the
-		// meantime instead of overwriting it.
-		if err := os.Link(stagedPath, targetAbs); err != nil {
-			if errors.Is(err, fs.ErrExist) {
-				return backup.RestoreResult{}, fmt.Errorf("%w: %s", backup.ErrTargetExists, targetAbs)
-			}
-			if _, statErr := os.Stat(targetAbs); statErr == nil {
-				return backup.RestoreResult{}, fmt.Errorf("%w: %s", backup.ErrTargetExists, targetAbs)
-			}
-			if renameErr := os.Rename(stagedPath, targetAbs); renameErr != nil {
-				return backup.RestoreResult{}, fmt.Errorf("sqlite: install restored database at %s: %w", targetAbs, renameErr)
-			}
-		} else {
-			_ = os.Remove(stagedPath)
+		if err := e.installExclusive(stagedPath, targetAbs); err != nil {
+			return backup.RestoreResult{}, err
+		}
+		_ = os.Remove(stagedPath)
+	}
+
+	// Only after a successful installation remove sidecar files belonging to
+	// the previous database so they cannot be applied to the restored file.
+	// Any failure before this point leaves the old database and its sidecars
+	// intact.
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		if err := os.Remove(targetAbs + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return backup.RestoreResult{}, fmt.Errorf("sqlite: database installed at %s but stale sidecar %s%s could not be removed; stop other processes and remove it before opening the database: %w", targetAbs, targetAbs, suffix, err)
 		}
 	}
 
@@ -296,6 +327,31 @@ func (e *BackupEngine) RestoreFile(ctx context.Context, sourcePath, targetPath s
 		Database: finalInfo,
 		Replaced: targetExisted,
 	}, nil
+}
+
+// installExclusive atomically installs stagedPath at targetPath only if
+// targetPath does not exist. os.Link is atomic and fails when the destination
+// exists, so concurrent restores cannot overwrite each other. There is
+// deliberately no rename fallback because os.Rename replaces an existing
+// destination.
+func (e *BackupEngine) installExclusive(stagedPath, targetPath string) error {
+	link := e.linkFile
+	if link == nil {
+		link = os.Link
+	}
+	return installExclusiveWithLink(link, stagedPath, targetPath)
+}
+
+// installExclusiveWithLink is installExclusive with an injectable link
+// operation for tests.
+func installExclusiveWithLink(link func(oldname, newname string) error, stagedPath, targetPath string) error {
+	if err := link(stagedPath, targetPath); err != nil {
+		if errors.Is(err, fs.ErrExist) || os.IsExist(err) {
+			return fmt.Errorf("%w: %s", backup.ErrTargetExists, targetPath)
+		}
+		return fmt.Errorf("%w: link %s to %s: %w", backup.ErrExclusiveInstallUnsupported, stagedPath, targetPath, err)
+	}
+	return nil
 }
 
 // openReadOnly opens an existing SQLite file without write permission so

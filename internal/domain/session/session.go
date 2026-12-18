@@ -2,10 +2,16 @@
 package session
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 )
+
+// ErrLifecycleConflict reports lifecycle events whose occurrence times
+// contradict the derived session state (for example a start that occurred
+// after the recorded end, or an end that occurred before the start).
+var ErrLifecycleConflict = errors.New("session: conflicting lifecycle timestamps")
 
 // Status is the lifecycle status of a session.
 type Status string
@@ -64,7 +70,11 @@ func (s Session) Validate() error {
 	return nil
 }
 
-// Start marks the session active with the given start time.
+// Start marks the session active with the given start time. It is a direct
+// state transition for callers that own the session lifecycle; merging
+// immutable lifecycle events (which may arrive out of order) must use
+// ObserveStarted and ObserveEnded instead because Start can reopen an ended
+// session.
 func (s *Session) Start(at time.Time) {
 	at = at.UTC()
 	s.Status = StatusActive
@@ -72,9 +82,51 @@ func (s *Session) Start(at time.Time) {
 	s.EndedAt = nil
 }
 
-// End marks the session ended at the given time.
+// End marks the session ended at the given time. See ObserveEnded for the
+// monotonic event-merging semantics.
 func (s *Session) End(at time.Time) {
 	at = at.UTC()
 	s.Status = StatusEnded
 	s.EndedAt = &at
+}
+
+// ObserveStarted merges a session.started event occurrence time into the
+// derived session state and reports whether the session changed.
+//
+// It never reopens an ended session. A stale start that occurred at or before
+// the recorded end can only refine StartedAt earlier (the earliest observed
+// start wins); a start that occurred after EndedAt is a genuine lifecycle
+// conflict and returns an error wrapping ErrLifecycleConflict.
+func (s *Session) ObserveStarted(at time.Time) (bool, error) {
+	at = at.UTC()
+	if s.EndedAt != nil && at.After(*s.EndedAt) {
+		return false, fmt.Errorf("%w: session %q ended at %s, cannot start at %s",
+			ErrLifecycleConflict, s.ID, s.EndedAt.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
+	}
+	if s.StartedAt.IsZero() || at.Before(s.StartedAt) {
+		s.StartedAt = at
+		return true, nil
+	}
+	return false, nil
+}
+
+// ObserveEnded merges a session.ended event occurrence time into the derived
+// session state and reports whether the session changed.
+//
+// The terminal state is irreversible: the first recorded end (status and
+// EndedAt) is preserved and later ended events do not overwrite it, matching
+// Task.Finish terminal semantics. An end that occurred before StartedAt is a
+// genuine lifecycle conflict and returns an error wrapping ErrLifecycleConflict.
+func (s *Session) ObserveEnded(at time.Time) (bool, error) {
+	at = at.UTC()
+	if s.Status == StatusEnded && s.EndedAt != nil {
+		return false, nil
+	}
+	if !s.StartedAt.IsZero() && at.Before(s.StartedAt) {
+		return false, fmt.Errorf("%w: session %q started at %s, cannot end at %s",
+			ErrLifecycleConflict, s.ID, s.StartedAt.Format(time.RFC3339Nano), at.Format(time.RFC3339Nano))
+	}
+	s.Status = StatusEnded
+	s.EndedAt = &at
+	return true, nil
 }

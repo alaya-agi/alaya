@@ -91,16 +91,26 @@ func (s *IngestionService) trackSession(ctx context.Context, tx Tx, evt *event.L
 		return fmt.Errorf("load session %q: %w", evt.SessionID, err)
 	}
 
+	// Merge immutable lifecycle events monotonically: they may arrive out of
+	// order, but the derived state must never regress (an ended session is
+	// never reopened) and timestamps follow event occurrence times. Conflicting
+	// occurrence orders are explicit errors that roll the transaction back.
 	changed := created
 	switch evt.EventType {
 	case event.EventSessionStarted:
-		if created || sess.Status != session.StatusActive || !sess.StartedAt.Equal(evt.OccurredAt) || sess.EndedAt != nil {
-			sess.Start(evt.OccurredAt)
+		updated, err := sess.ObserveStarted(evt.OccurredAt)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrSessionLifecycleConflict, err)
+		}
+		if updated {
 			changed = true
 		}
 	case event.EventSessionEnded:
-		if sess.Status != session.StatusEnded || sess.EndedAt == nil || !sess.EndedAt.Equal(evt.OccurredAt) {
-			sess.End(evt.OccurredAt)
+		updated, err := sess.ObserveEnded(evt.OccurredAt)
+		if err != nil {
+			return fmt.Errorf("%w: %w", ErrSessionLifecycleConflict, err)
+		}
+		if updated {
 			changed = true
 		}
 	}
@@ -300,7 +310,10 @@ func (s *IngestionService) buildTask(id string, evt *event.LifecycleEvent) task.
 
 // applyTaskEvent applies task state changes implied by the lifecycle event.
 // Terminal transitions preserve the first recorded terminal state because
-// events are immutable and may arrive late or out of order.
+// events are immutable and may arrive late or out of order. This matches the
+// session lifecycle semantics: terminal states are irreversible, stale
+// non-terminal events never revert a terminal status, and only the first
+// recorded terminal transition sets the terminal timestamp.
 func applyTaskEvent(t *task.Task, evt *event.LifecycleEvent) {
 	switch evt.EventType {
 	case event.EventTaskStarted, event.EventTaskUpdated:
