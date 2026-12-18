@@ -1,0 +1,113 @@
+// Package cli implements the alaya command-line interface. Handlers stay thin:
+// configuration, storage and lifecycle work live in the packages they call.
+package cli
+
+import (
+	"context"
+	"io"
+	"io/fs"
+	"log/slog"
+	"os"
+
+	"github.com/alaya-agi/alaya/internal/config"
+	"github.com/alaya-agi/alaya/internal/logging"
+	"github.com/alaya-agi/alaya/migrations"
+	"github.com/spf13/cobra"
+)
+
+// Options customizes a root command. Zero values select production behavior
+// (stdout/stderr, process environment, embedded migrations).
+type Options struct {
+	Out       io.Writer
+	Err       io.Writer
+	LookupEnv func(string) (string, bool)
+
+	// Migrations overrides the embedded migration filesystem (tests).
+	Migrations fs.FS
+
+	// Hooks passed through to config.Load (tests).
+	GOOS          string
+	UserHomeDir   func() (string, error)
+	UserConfigDir func() (string, error)
+}
+
+type env struct {
+	opts       Options
+	home       string
+	configFile string
+}
+
+func (e *env) out() io.Writer {
+	if e.opts.Out != nil {
+		return e.opts.Out
+	}
+	return os.Stdout
+}
+
+func (e *env) errOut() io.Writer {
+	if e.opts.Err != nil {
+		return e.opts.Err
+	}
+	return os.Stderr
+}
+
+func (e *env) migrationsFS() fs.FS {
+	if e.opts.Migrations != nil {
+		return e.opts.Migrations
+	}
+	return migrations.FS
+}
+
+func (e *env) userHomeDir() (string, error) {
+	if e.opts.UserHomeDir != nil {
+		return e.opts.UserHomeDir()
+	}
+	return os.UserHomeDir()
+}
+
+func (e *env) loadConfig() (*config.Loaded, error) {
+	return config.Load(config.LoadOptions{
+		Home:          e.home,
+		ConfigFile:    e.configFile,
+		LookupEnv:     e.opts.LookupEnv,
+		GOOS:          e.opts.GOOS,
+		UserHomeDir:   e.opts.UserHomeDir,
+		UserConfigDir: e.opts.UserConfigDir,
+	})
+}
+
+func (e *env) newLogger(loaded *config.Loaded) (*slog.Logger, error) {
+	return logging.New(loaded.Config.Logging, e.errOut())
+}
+
+// Execute runs the CLI with production defaults and the given context. The
+// context is cancelled on SIGINT/SIGTERM by the caller.
+func Execute(ctx context.Context) error {
+	return NewRootCommand(Options{}).ExecuteContext(ctx)
+}
+
+// NewRootCommand builds the alaya command tree.
+func NewRootCommand(opts Options) *cobra.Command {
+	e := &env{opts: opts}
+	root := &cobra.Command{
+		Use:   "alaya",
+		Short: "ALAYA — the cognitive layer for AI Agents",
+		Long: "ALAYA is a local-first cognitive layer for AI Agents.\n\n" +
+			"Phase 1 provides local initialization, configuration, database migrations\n" +
+			"and environment/database diagnostics.",
+		SilenceUsage:  true,
+		SilenceErrors: true,
+	}
+	root.SetOut(e.out())
+	root.SetErr(e.errOut())
+	root.PersistentFlags().StringVar(&e.home, "home", "", "override the ALAYA data directory (default: platform user data directory or $ALAYA_HOME)")
+	root.PersistentFlags().StringVar(&e.configFile, "config", "", "use this configuration file (default: $ALAYA_CONFIG or <data directory>/config.yaml)")
+	root.AddCommand(
+		newVersionCmd(e),
+		newInitCmd(e),
+		newStatusCmd(e),
+		newDoctorCmd(e),
+		newConfigCmd(e),
+	)
+	return root
+}

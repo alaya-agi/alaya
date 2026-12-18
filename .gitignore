@@ -1,0 +1,8 @@
+# Build outputs
+/alaya
+/alaya.exe
+/bin/
+
+# Go test artifacts
+*.test
+*.out
