@@ -246,6 +246,49 @@ func TestNormalizeSubagentCompactionAndTaskList(t *testing.T) {
 	}
 }
 
+func TestNormalizeTypedFieldsAndStopFailureCapture(t *testing.T) {
+	// Wrong-typed optional fields are ignored: a non-boolean stop_hook_active
+	// must not turn Stop into task.updated, and wrong-typed booleans/ids are
+	// not copied into normalized payloads.
+	stop := normalize(t, `{"session_id":"sess-1","hook_event_name":"Stop","stop_hook_active":"yes","last_assistant_message":"Done"}`, false)
+	if stop.EventType != event.EventTaskCompleted {
+		t.Errorf("wrong-typed stop_hook_active changed event type: %s", stop.EventType)
+	}
+	if p := decodeObject(t, stop.Payload); p["stop_hook_active"] != nil {
+		t.Errorf("wrong-typed stop_hook_active copied: %v", p)
+	}
+
+	failed := normalize(t, `{"session_id":"sess-1","hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_use_id":"tu-1","is_interrupt":"true","error":"boom"}`, false)
+	if p := decodeObject(t, failed.Payload); p["is_interrupt"] != nil {
+		t.Errorf("wrong-typed is_interrupt copied: %v", p)
+	}
+
+	task := normalize(t, `{"session_id":"sess-1","hook_event_name":"TaskCreated","task_id":42,"task_subject":"Numeric id"}`, false)
+	if p := decodeObject(t, task.Payload); p["provider_task_id"] != nil {
+		t.Errorf("wrong-typed task_id copied: %v", p)
+	}
+
+	// StopFailure error is gated by capture.tool_details; error_type and
+	// stop_hook_active are always kept.
+	failureInput := `{"session_id":"sess-1","hook_event_name":"StopFailure","prompt_id":"prompt-2","error":"provider overloaded: api_key=sk-abcdefghijklmnopqrst","error_type":"api_error","stop_hook_active":false}`
+	failure := normalize(t, failureInput, false)
+	p := decodeObject(t, failure.Payload)
+	if p["error"] != nil || p["error_type"] != "api_error" || p["stop_hook_active"] != false {
+		t.Errorf("stop failure without details payload = %v", p)
+	}
+	if raw := decodeObject(t, failure.RawEvent); raw["error"] != nil || raw["error_type"] != "api_error" {
+		t.Errorf("stop failure raw without details = %v", raw)
+	}
+	full := normalize(t, failureInput, true)
+	p = decodeObject(t, full.Payload)
+	if errMsg, _ := p["error"].(string); !strings.Contains(errMsg, "[REDACTED]") || strings.Contains(errMsg, "sk-abcdefghijklmnopqrst") {
+		t.Errorf("stop failure error not redacted: %q", errMsg)
+	}
+	if raw := decodeObject(t, full.RawEvent); raw["error"] == nil {
+		t.Errorf("raw event missing error with details enabled: %v", raw)
+	}
+}
+
 func TestNormalizeUnknownEventAndTolerance(t *testing.T) {
 	evt := normalize(t, `{"session_id":"sess-1","hook_event_name":"FutureHookV2","cwd":42,"model":true,"new_field":{"id":9007199254740993}}`, false)
 	if evt.EventType != "claude.hook.future_hook_v2" {

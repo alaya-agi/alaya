@@ -154,7 +154,7 @@ func applyEventFields(fields, obj map[string]any, hookName string, includeToolDe
 		hooks.CopyStringField(fields, obj, "tool_use_id")
 		detail("tool_input", "tool_response")
 	case "Stop", "SubagentStop":
-		hooks.CopyField(fields, obj, "stop_hook_active")
+		hooks.CopyBoolField(fields, obj, "stop_hook_active")
 		hooks.CopyStringField(fields, obj, "last_assistant_message")
 	case "SubagentStart", "Interrupt":
 		// provider_agent_id/agent_type/turn_id/permission_mode are copied by
@@ -184,13 +184,12 @@ func applyEventFields(fields, obj map[string]any, hookName string, includeToolDe
 func idempotencyKey(eventType event.EventType, sessionID string, obj map[string]any) string {
 	switch eventType {
 	case event.EventToolStarted, event.EventToolCompleted:
+		// Only a provider tool_use_id is a stable identifier. Without it the
+		// key stays empty so ingestion derives one from the event content and
+		// occurrence time; fallback keys built from turn_id + tool_name would
+		// collapse distinct calls to the same tool within one turn.
 		if id := hooks.StringField(obj, "tool_use_id"); id != "" {
 			return hooks.IdempotencyKey(Provider, eventType, sessionID, id)
-		}
-		turnID := hooks.StringField(obj, "turn_id")
-		toolName := hooks.StringField(obj, "tool_name")
-		if turnID != "" && toolName != "" {
-			return hooks.IdempotencyKey(Provider, eventType, sessionID, turnID, toolName)
 		}
 	case event.EventPromptSubmitted, event.EventTaskCompleted, event.EventTaskUpdated, event.EventTaskAborted:
 		if id := hooks.StringField(obj, "turn_id"); id != "" {

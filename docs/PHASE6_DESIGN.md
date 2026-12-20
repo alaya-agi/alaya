@@ -144,7 +144,7 @@ alaya hook codex  ─► codex.Normalize  ─┘
 | `PostToolUse` | `tool.completed` | `tool_name`, `tool_use_id`; tool details gated |
 | `PostToolUseFailure` (Claude) | `tool.failed` | `tool_name`, `tool_use_id`, `is_interrupt`; error details gated |
 | `Stop` | `task.completed` | `task.updated` instead when `stop_hook_active` is true (turn continues); payload `stop_hook_active`, `last_assistant_message` |
-| `StopFailure` (Claude) | `task.failed` | payload `error` (redacted), `stop_hook_active` |
+| `StopFailure` (Claude) | `task.failed` | payload `error_type`, `stop_hook_active`; `error` (redacted) only when `capture.tool_details` is enabled |
 | `Interrupt` (Codex) | `task.aborted` | payload `turn_id`, `permission_mode` |
 | `SubagentStart` | `subagent.started` | extension event type; `provider_agent_id`, `agent_type` |
 | `SubagentStop` | `subagent.completed` | extension event type; adds `stop_hook_active`, `last_assistant_message` |
@@ -166,7 +166,8 @@ errors.
 Hooks can be retried or registered by more than one layer, so adapter-generated keys
 deduplicate when the provider supplies a stable identifier:
 
-- tool events: `tool_use_id` (Claude; Codex falls back to `turn_id` + `tool_name`);
+- tool events: `tool_use_id` (Claude and Codex; events without `tool_use_id` keep the
+  key empty rather than collapsing distinct calls to the same tool within one turn);
 - prompt events: Claude `prompt_id`, Codex `turn_id`;
 - `Stop`/`StopFailure`: Claude `prompt_id`, Codex `turn_id`;
 - `Interrupt`: Codex `turn_id`;
@@ -185,7 +186,9 @@ The hook CLI honors `capture` from the config:
 - `capture.events: false` — no events are ingested; the hook still exits 0 silently.
 - `capture.tool_details: false` (default) — tool events omit `tool_input`,
   `tool_response`, `error`, `error_details` from both the normalized payload and
-  `raw_event`; only `tool_name`, `tool_use_id`, `is_interrupt` remain.
+  `raw_event`; only `tool_name`, `tool_use_id`, `is_interrupt` remain. For
+  `StopFailure` the same switch omits `error` from payload and raw event while
+  `error_type` and `stop_hook_active` stay captured.
 - `capture.raw_payloads: false` (default) — `raw_event` is dropped by
   `EventIngestionService`; the redacted normalized payload is still stored.
 - `capture.raw_payloads: true` — the redacted raw provider object is persisted.

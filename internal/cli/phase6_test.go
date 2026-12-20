@@ -327,11 +327,25 @@ func TestHookCLICaptureFlagsAndRedaction(t *testing.T) {
 		t.Errorf("raw_event command not redacted: %q", rawCommand)
 	}
 
-	// capture.events=false skips ingestion silently.
+	// capture.events=false skips ingestion silently and must not touch the
+	// database: even with the database files removed the hook succeeds
+	// silently and does not recreate them.
 	rewriteHookConfig(t, home, "events: true", "events: false")
 	runHookOK(t, sandbox, home, "claude", `{"session_id":"sess-cap","hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"cap-3","tool_input":{"command":"echo skipped"}}`)
 	if got := len(listHookEvents(t, sandbox, home, "sess-cap")); got != 2 {
 		t.Errorf("events after capture.events=false = %d, want 2", got)
+	}
+	for _, name := range []string{"alaya.db", "alaya.db-wal", "alaya.db-shm"} {
+		if err := os.Remove(filepath.Join(home, name)); err != nil && !os.IsNotExist(err) {
+			t.Fatalf("remove %s: %v", name, err)
+		}
+	}
+	res := runCLIWithInput(t, sandbox, nil, `{"session_id":"sess-cap","hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"cap-4","tool_input":{"command":"echo skipped"}}`, "--home", home, "hook", "claude", "--strict")
+	if res.err != nil || res.stdout != "" || res.stderr != "" {
+		t.Errorf("events=false without database = %+v, want silent success", res)
+	}
+	if _, err := os.Stat(filepath.Join(home, "alaya.db")); !os.IsNotExist(err) {
+		t.Errorf("events=false touched database: stat err = %v", err)
 	}
 }
 
@@ -384,6 +398,21 @@ func TestHookCLIFailOpenAndStrict(t *testing.T) {
 	}
 	if events := listHookEvents(t, sandbox, home, "sess-x"); len(events) != 0 {
 		t.Errorf("pending migration stored events: %+v", events)
+	}
+}
+
+func TestReadHookInputBoundary(t *testing.T) {
+	exact := bytes.Repeat([]byte("a"), hookMaxInputBytes)
+	data, err := readHookInput(bytes.NewReader(exact), hookMaxInputBytes)
+	if err != nil || len(data) != hookMaxInputBytes {
+		t.Fatalf("exact limit = len %d, err %v; want %d bytes", len(data), err, hookMaxInputBytes)
+	}
+	over := bytes.Repeat([]byte("a"), hookMaxInputBytes+1)
+	if _, err := readHookInput(bytes.NewReader(over), hookMaxInputBytes); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Errorf("over limit error = %v, want exceeds", err)
+	}
+	if _, err := readHookInput(strings.NewReader("  \n\t"), hookMaxInputBytes); err == nil || !strings.Contains(err.Error(), "empty") {
+		t.Errorf("empty error = %v, want empty", err)
 	}
 }
 

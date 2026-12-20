@@ -150,6 +150,32 @@ func TestRedactCamelCaseKeysAndShortAssignments(t *testing.T) {
 	}
 }
 
+func TestRedactTokenPatterns(t *testing.T) {
+	secrets := []string{
+		"bearer abcdefghijklmnop123456",
+		"sk-abcdefghijklmnop",
+		"ghp_abcdefghijklmnopqrstuvwx",
+		"github_pat_abcdefghijklmnopqrstuvwx",
+		"AKIAABCDEFGHIJKLMNOP",
+		"xoxb-1234567890-abcdef",
+		"Authorization: Basic dXNlcjpwYXNzd29yZA==",
+		"AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+	}
+	for _, secret := range secrets {
+		out, ok := hooks.Redact(map[string]any{"text": "prefix " + secret + " suffix"}).(map[string]any)
+		if !ok {
+			t.Fatalf("Redact returned %T", out)
+		}
+		text, _ := out["text"].(string)
+		if !strings.Contains(text, "[REDACTED]") {
+			t.Errorf("secret pattern %q was not redacted: %q", secret, text)
+		}
+		if strings.Contains(text, secret) {
+			t.Errorf("redacted text still contains %q: %q", secret, text)
+		}
+	}
+}
+
 func TestPayloadSkipsNilAndRedacts(t *testing.T) {
 	raw, err := hooks.Payload(map[string]any{
 		"nil": nil,

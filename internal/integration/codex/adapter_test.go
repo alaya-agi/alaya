@@ -134,13 +134,27 @@ func TestNormalizeToolEventsAndCapturePolicy(t *testing.T) {
 		t.Errorf("raw tool_input not redacted: %v", raw["tool_input"])
 	}
 
-	// Without tool_use_id the key falls back to turn_id + tool_name.
+	// Without tool_use_id no fallback key is synthesized, so distinct calls to
+	// the same tool within one turn are not collapsed into one event.
 	fallback := normalize(t, `{"session_id":"sess-c","hook_event_name":"PostToolUse","turn_id":"turn-1","tool_name":"apply_patch","tool_input":{"patch":"x"},"tool_response":{"ok":true}}`, false)
-	if fallback.EventType != event.EventToolCompleted || fallback.IdempotencyKey != "codex:tool.completed:sess-c:turn-1:apply_patch" {
+	if fallback.EventType != event.EventToolCompleted || fallback.IdempotencyKey != "" {
 		t.Errorf("post fallback = %+v", fallback)
 	}
 	if p := decodeObject(t, fallback.Payload); p["tool_name"] != "apply_patch" || p["tool_response"] != nil {
 		t.Errorf("post payload = %v", p)
+	}
+	// Reordered JSON fields produce the same key.
+	reordered := normalize(t, `{"tool_use_id":"call-1","tool_name":"Bash","hook_event_name":"PreToolUse","turn_id":"turn-1","session_id":"sess-c"}`, false)
+	if reordered.IdempotencyKey != off.IdempotencyKey {
+		t.Errorf("reordered key = %q, want %q", reordered.IdempotencyKey, off.IdempotencyKey)
+	}
+	// A non-boolean stop_hook_active is ignored; Stop stays task.completed.
+	typed := normalize(t, `{"session_id":"sess-c","hook_event_name":"Stop","turn_id":"turn-3","stop_hook_active":"yes"}`, false)
+	if typed.EventType != event.EventTaskCompleted {
+		t.Errorf("wrong-typed stop_hook_active changed type: %s", typed.EventType)
+	}
+	if p := decodeObject(t, typed.Payload); p["stop_hook_active"] != nil {
+		t.Errorf("wrong-typed stop_hook_active copied: %v", p)
 	}
 }
 

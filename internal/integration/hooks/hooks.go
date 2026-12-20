@@ -99,11 +99,14 @@ func CopyField(dst, src map[string]any, key string) {
 	}
 }
 
-// CopyFieldAs copies src[key] into dst[outKey] when present and non-nil.
-func CopyFieldAs(dst, src map[string]any, key, outKey string) {
-	if v, ok := src[key]; ok && v != nil {
-		dst[outKey] = v
+// CopyBoolField copies src[key] into dst[key] when the value is a boolean.
+// Wrong-typed optional fields are ignored.
+func CopyBoolField(dst, src map[string]any, key string) {
+	b, ok := src[key].(bool)
+	if !ok {
+		return
 	}
+	dst[key] = b
 }
 
 // CopyStringField copies src[key] into dst[key] when the value is a non-empty

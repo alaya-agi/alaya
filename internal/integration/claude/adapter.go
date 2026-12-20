@@ -163,15 +163,17 @@ func applyEventFields(fields, obj map[string]any, hookName string, includeToolDe
 	case "PostToolUseFailure":
 		hooks.CopyStringField(fields, obj, "tool_name")
 		hooks.CopyStringField(fields, obj, "tool_use_id")
-		hooks.CopyField(fields, obj, "is_interrupt")
+		hooks.CopyBoolField(fields, obj, "is_interrupt")
 		detail("tool_input", "error", "error_details")
 	case "Stop", "SubagentStop":
-		hooks.CopyField(fields, obj, "stop_hook_active")
+		hooks.CopyBoolField(fields, obj, "stop_hook_active")
 		hooks.CopyStringField(fields, obj, "last_assistant_message")
 	case "StopFailure":
-		hooks.CopyStringField(fields, obj, "error")
 		hooks.CopyStringField(fields, obj, "error_type")
-		hooks.CopyField(fields, obj, "stop_hook_active")
+		hooks.CopyBoolField(fields, obj, "stop_hook_active")
+		if includeToolDetails {
+			hooks.CopyStringField(fields, obj, "error")
+		}
 	case "SubagentStart":
 		// provider_agent_id and agent_type are copied by commonFields.
 	case "PreCompact":
@@ -180,7 +182,7 @@ func applyEventFields(fields, obj map[string]any, hookName string, includeToolDe
 	case "PostCompact":
 		hooks.CopyStringField(fields, obj, "trigger")
 	case "TaskCreated", "TaskCompleted":
-		hooks.CopyFieldAs(fields, obj, "task_id", "provider_task_id")
+		hooks.CopyStringFieldAs(fields, obj, "task_id", "provider_task_id")
 		hooks.CopyStringField(fields, obj, "task_subject")
 		hooks.CopyStringField(fields, obj, "task_description")
 	default:
