@@ -52,12 +52,13 @@ func TestCognitiveMigrationUpgradeFrom0002(t *testing.T) {
 		}
 	}
 
-	// Before applying, the embedded set reports 0003 as the only pending migration.
+	// Before applying, the embedded set reports 0003 and 0004 as pending.
 	status, err := Status(ctx, db, migrations.FS)
 	if err != nil {
 		t.Fatalf("status before upgrade: %v", err)
 	}
-	if status.CurrentVersion != 2 || status.LatestVersion != 3 || len(status.Pending) != 1 || status.Pending[0].Version != 3 {
+	if status.CurrentVersion != 2 || status.LatestVersion != 4 || len(status.Pending) != 2 ||
+		status.Pending[0].Version != 3 || status.Pending[1].Version != 4 {
 		t.Fatalf("status before upgrade = %+v", status)
 	}
 	for _, table := range []string{"experiences", "memories", "knowledge", "seeds", "proposals", "cognitive_transitions", "audit_logs"} {
@@ -70,7 +71,8 @@ func TestCognitiveMigrationUpgradeFrom0002(t *testing.T) {
 	if err != nil {
 		t.Fatalf("upgrade to 0003: %v", err)
 	}
-	if len(res.Applied) != 1 || res.Applied[0].Version != 3 || res.Applied[0].Name != "cognitive_state" || res.SchemaVersion != 3 {
+	if len(res.Applied) != 2 || res.Applied[0].Version != 3 || res.Applied[0].Name != "cognitive_state" ||
+		res.Applied[1].Version != 4 || res.Applied[1].Name != "cognitive_runtime" || res.SchemaVersion != 4 {
 		t.Fatalf("upgrade result = %+v", res)
 	}
 
@@ -128,8 +130,8 @@ func TestCognitiveMigrationUpgradeFrom0002(t *testing.T) {
 			t.Errorf("migration %d checksum changed: %s vs %s", version, checksum, migs[version-1].Checksum)
 		}
 	}
-	if got := countRowsIn(t, db, "SELECT COUNT(*) FROM schema_migrations"); got != 3 {
-		t.Errorf("schema_migrations rows = %d, want 3", got)
+	if got := countRowsIn(t, db, "SELECT COUNT(*) FROM schema_migrations"); got != 4 {
+		t.Errorf("schema_migrations rows = %d, want 4", got)
 	}
 
 	// Schema-level CHECK and FOREIGN KEY constraints are enforced.
@@ -162,11 +164,11 @@ func TestCognitiveMigrationUpgradeFrom0002(t *testing.T) {
 
 	// Re-applying is a no-op; status is current.
 	res, err = Apply(ctx, db, migrations.FS, nil)
-	if err != nil || len(res.Applied) != 0 || res.SchemaVersion != 3 {
+	if err != nil || len(res.Applied) != 0 || res.SchemaVersion != 4 {
 		t.Errorf("re-apply result = %+v, err = %v", res, err)
 	}
 	status, err = Status(ctx, db, migrations.FS)
-	if err != nil || status.CurrentVersion != 3 || status.LatestVersion != 3 || len(status.Pending) != 0 {
+	if err != nil || status.CurrentVersion != 4 || status.LatestVersion != 4 || len(status.Pending) != 0 {
 		t.Errorf("status after upgrade = %+v, err = %v", status, err)
 	}
 }

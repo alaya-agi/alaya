@@ -98,7 +98,8 @@ func NewRootCommand(opts Options) *cobra.Command {
 			"(agents, sessions, tasks, lifecycle events), inspection commands and\n" +
 			"database backup/restore. Phase 3 adds the cognitive state layer\n" +
 			"(experiences, memories, knowledge, Seeds), proposal review and Seed\n" +
-			"inspection.",
+			"inspection. Phase 4 adds retrieval, context projection and Seed\n" +
+			"activation recording.",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -118,6 +119,10 @@ func NewRootCommand(opts Options) *cobra.Command {
 		newEventCmd(e),
 		newProposalCmd(e),
 		newSeedCmd(e),
+		newMemoryCmd(e),
+		newKnowledgeCmd(e),
+		newContextCmd(e),
+		newActivationCmd(e),
 		newBackupCmd(e),
 	)
 	return root

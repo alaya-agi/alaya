@@ -1,7 +1,10 @@
 package cli
 
 import (
+	"context"
 	"fmt"
+	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
@@ -63,26 +66,9 @@ func newInitCmd(e *env) *cobra.Command {
 				logger.Info("configuration kept", "path", loaded.ConfigFile)
 			}
 
-			rt := app.New(loaded, logger)
-			if err := rt.OpenDatabase(ctx, true); err != nil {
+			res, instanceID, initializedAt, err := initDatabase(ctx, cfg, loaded, logger, e.migrationsFS())
+			if err != nil {
 				return err
-			}
-			res, applyErr := sqlite.Apply(ctx, rt.DB(), e.migrationsFS(), logger)
-			var instanceID string
-			var initializedAt time.Time
-			var metaErr error
-			if applyErr == nil {
-				instanceID, initializedAt, _, metaErr = sqlite.EnsureInstance(ctx, rt.DB(), time.Now().UTC())
-			}
-			closeErr := rt.Close()
-			if applyErr != nil {
-				return applyErr
-			}
-			if metaErr != nil {
-				return metaErr
-			}
-			if closeErr != nil {
-				return closeErr
 			}
 
 			configState := "existing, unchanged"
@@ -107,5 +93,59 @@ func newInitCmd(e *env) *cobra.Command {
 			fmt.Fprintf(out, "  initialized at: %s\n", initializedAt.Format(time.RFC3339))
 			return nil
 		},
+	}
+}
+
+// initDatabase opens the database, applies migrations and ensures instance
+// metadata. Concurrent first-time initialization can leave an individual
+// connection read-only while another process is setting up the fresh file, so
+// transient initialization errors retry with a fresh connection within the
+// configured busy timeout.
+func initDatabase(ctx context.Context, cfg config.Config, loaded *config.Loaded, logger *slog.Logger, fsys fs.FS) (sqlite.ApplyResult, string, time.Time, error) {
+	timeout := time.Duration(cfg.Storage.BusyTimeout) * time.Millisecond
+	deadline := time.Now().Add(timeout)
+	backoff := 10 * time.Millisecond
+	for {
+		rt := app.New(loaded, logger)
+		var (
+			res           sqlite.ApplyResult
+			instanceID    string
+			initializedAt time.Time
+			err           error
+		)
+		if openErr := rt.OpenDatabase(ctx, true); openErr != nil {
+			err = openErr
+		} else {
+			res, err = sqlite.Apply(ctx, rt.DB(), fsys, logger)
+			if err == nil {
+				instanceID, initializedAt, _, err = sqlite.EnsureInstance(ctx, rt.DB(), time.Now().UTC())
+			}
+		}
+		closeErr := rt.Close()
+		if err == nil {
+			err = closeErr
+		} else if closeErr != nil {
+			// Keep the initialization error; Close failure is secondary.
+			logger.Warn("database close failed during init retry", "error", closeErr)
+		}
+		if err == nil {
+			return res, instanceID, initializedAt, nil
+		}
+		if timeout <= 0 || !sqlite.IsTransientInitError(err) || !time.Now().Before(deadline) {
+			return res, instanceID, initializedAt, err
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return res, instanceID, initializedAt, ctx.Err()
+		case <-timer.C:
+		}
+		if backoff < 200*time.Millisecond {
+			backoff *= 2
+			if backoff > 200*time.Millisecond {
+				backoff = 200 * time.Millisecond
+			}
+		}
 	}
 }

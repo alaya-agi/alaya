@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/alaya-agi/alaya/internal/domain/activation"
 	"github.com/alaya-agi/alaya/internal/domain/experience"
 	"github.com/alaya-agi/alaya/internal/domain/governance"
 	"github.com/alaya-agi/alaya/internal/domain/knowledge"
@@ -64,8 +65,38 @@ type Store interface {
 	GetMemory(ctx context.Context, id string) (*memory.Memory, error)
 	GetKnowledge(ctx context.Context, id string) (*knowledge.Knowledge, error)
 
+	// FindMemories and FindKnowledge return candidate entities matching the
+	// retrieval filter (IDs, statuses and text units), with provenance
+	// loaded. Ranking and limits are applied by the application service.
+	FindMemories(ctx context.Context, query MemoryRetrieval) ([]memory.Memory, error)
+	FindKnowledge(ctx context.Context, query KnowledgeRetrieval) ([]knowledge.Knowledge, error)
+
+	ListActivations(ctx context.Context, filter ActivationFilter) ([]activation.Activation, error)
+
 	ListTransitions(ctx context.Context, entityType governance.EntityType, entityID string) ([]governance.CognitiveTransition, error)
 	ListAuditLogs(ctx context.Context, entityType governance.EntityType, entityID string) ([]governance.AuditLog, error)
+}
+
+// MemoryRetrieval describes candidate selection for Memory retrieval.
+// Units are matched against the memory searchable text (content, summary,
+// tags): units of 3+ runes use the FTS5 trigram index, shorter units use LIKE.
+// MatchAll joins unit conditions with AND; otherwise with OR. IDs and Statuses
+// restrict the candidate set (empty = unrestricted).
+type MemoryRetrieval struct {
+	Units    []string
+	MatchAll bool
+	IDs      []string
+	Statuses []string
+}
+
+// KnowledgeRetrieval describes candidate selection for Knowledge retrieval.
+// Units are matched against the knowledge searchable text (title, claim,
+// explanation, context, limitations); see MemoryRetrieval for matching rules.
+type KnowledgeRetrieval struct {
+	Units    []string
+	MatchAll bool
+	IDs      []string
+	Statuses []string
 }
 
 // Tx is the transactional persistence view passed to Store.Transaction. It is
@@ -93,4 +124,5 @@ type Tx interface {
 
 	RecordTransition(ctx context.Context, t governance.CognitiveTransition) error
 	RecordAudit(ctx context.Context, a governance.AuditLog) error
+	RecordActivation(ctx context.Context, a activation.Activation) error
 }

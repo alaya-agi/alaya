@@ -122,16 +122,33 @@ func Open(ctx context.Context, opts Options) (*sql.DB, error) {
 
 		pingErr := db.PingContext(ctx)
 		if pingErr == nil {
-			return db, nil
-		}
-		_ = db.Close()
-		// Switching a fresh database to WAL in the connection pragmas needs a
-		// brief exclusive lock that SQLite can report as SQLITE_BUSY without
-		// consulting the busy handler when several processes open the file at
-		// the same time. Retry within the configured busy timeout so
-		// concurrent init/status commands serialize instead of failing.
-		if opts.BusyTimeout <= 0 || !isBusyError(pingErr) || !time.Now().Before(deadline) {
-			return nil, fmt.Errorf("sqlite: connect to %s: %w", abs, pingErr)
+			if !opts.Create {
+				return db, nil
+			}
+			// On a fresh database, concurrent connections racing to switch to
+			// WAL mode can leave a connection permanently read-only even though
+			// Ping succeeded. Acquiring and releasing the write lock proves the
+			// connection is writable; a transient failure reopens the database
+			// within the busy timeout.
+			probeErr := probeWritable(ctx, db)
+			if probeErr == nil {
+				return db, nil
+			}
+			_ = db.Close()
+			if opts.BusyTimeout <= 0 || !isRetryableInitError(probeErr) || !time.Now().Before(deadline) {
+				return nil, fmt.Errorf("sqlite: prepare %s for writing: %w", abs, probeErr)
+			}
+		} else {
+			_ = db.Close()
+			// Switching a fresh database to WAL in the connection pragmas needs
+			// a brief exclusive lock that SQLite can report as SQLITE_BUSY or
+			// SQLITE_READONLY without consulting the busy handler when several
+			// processes open the file at the same time. Retry within the
+			// configured busy timeout so concurrent init/status commands
+			// serialize instead of failing.
+			if opts.BusyTimeout <= 0 || !isRetryableInitError(pingErr) || !time.Now().Before(deadline) {
+				return nil, fmt.Errorf("sqlite: connect to %s: %w", abs, pingErr)
+			}
 		}
 		timer := time.NewTimer(backoff)
 		select {
@@ -149,6 +166,17 @@ func Open(ctx context.Context, opts Options) (*sql.DB, error) {
 	}
 }
 
+// probeWritable starts and rolls back an immediate transaction to verify the
+// connection can take the write lock (catching connections left read-only by a
+// concurrent WAL initialization race).
+func probeWritable(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	return tx.Rollback()
+}
+
 // isBusyError reports whether err is SQLITE_BUSY or SQLITE_LOCKED.
 func isBusyError(err error) bool {
 	var sqliteErr *sqliteDriver.Error
@@ -159,4 +187,26 @@ func isBusyError(err error) bool {
 		}
 	}
 	return false
+}
+
+// isReadonlyError reports whether err is SQLITE_READONLY.
+func isReadonlyError(err error) bool {
+	var sqliteErr *sqliteDriver.Error
+	if errors.As(err, &sqliteErr) {
+		return sqliteErr.Code()&0xff == 8
+	}
+	return false
+}
+
+func isRetryableInitError(err error) bool {
+	return isBusyError(err) || isReadonlyError(err)
+}
+
+// IsTransientInitError reports whether a first-time database initialization
+// error is transient: SQLITE_BUSY/SQLITE_LOCKED, or SQLITE_READONLY raised
+// when concurrent connections race to create and initialize a fresh database
+// file. Callers initializing concurrently should retry with a fresh
+// connection within their busy timeout.
+func IsTransientInitError(err error) bool {
+	return isRetryableInitError(err)
 }

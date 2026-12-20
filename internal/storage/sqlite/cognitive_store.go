@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/alaya-agi/alaya/internal/application/cognitive"
+	"github.com/alaya-agi/alaya/internal/domain/activation"
 	"github.com/alaya-agi/alaya/internal/domain/experience"
 	"github.com/alaya-agi/alaya/internal/domain/governance"
 	"github.com/alaya-agi/alaya/internal/domain/knowledge"
@@ -155,6 +157,113 @@ func (s *CognitiveStore) GetKnowledge(ctx context.Context, id string) (*knowledg
 	return getKnowledge(ctx, s.db, id)
 }
 
+// FindMemories selects candidate memories using the FTS5 trigram index for
+// units of 3+ runes and LIKE for shorter units, plus optional ID/status
+// restrictions. Provenance is loaded for every returned row.
+func (s *CognitiveStore) FindMemories(ctx context.Context, query cognitive.MemoryRetrieval) ([]memory.Memory, error) {
+	where, args := buildRetrievalWhere("memory_fts", "memory_id",
+		[]string{"content", "summary", "tags"}, query.IDs, query.Statuses, query.Units, query.MatchAll)
+	rows, err := s.db.QueryContext(ctx, memorySelectColumns+" FROM memories"+where+" ORDER BY created_at DESC, id ASC", args...)
+	if err != nil {
+		return nil, fmt.Errorf("find memories: %w", err)
+	}
+	var out []memory.Memory
+	for rows.Next() {
+		item, err := scanMemory(rows)
+		if err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("find memories: %w", err)
+		}
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, fmt.Errorf("find memories: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("find memories: %w", err)
+	}
+	for i := range out {
+		if err := loadMemoryProvenance(ctx, s.db, &out[i]); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// FindKnowledge selects candidate knowledge items using the FTS5 trigram
+// index for units of 3+ runes and LIKE for shorter units, plus optional
+// ID/status restrictions. Provenance is loaded for every returned row.
+func (s *CognitiveStore) FindKnowledge(ctx context.Context, query cognitive.KnowledgeRetrieval) ([]knowledge.Knowledge, error) {
+	where, args := buildRetrievalWhere("knowledge_fts", "knowledge_id",
+		[]string{"title", "claim", "explanation", "context", "limitations"},
+		query.IDs, query.Statuses, query.Units, query.MatchAll)
+	rows, err := s.db.QueryContext(ctx, knowledgeSelectColumns+" FROM knowledge"+where+" ORDER BY created_at DESC, id ASC", args...)
+	if err != nil {
+		return nil, fmt.Errorf("find knowledge: %w", err)
+	}
+	var out []knowledge.Knowledge
+	for rows.Next() {
+		item, err := scanKnowledge(rows)
+		if err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("find knowledge: %w", err)
+		}
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, fmt.Errorf("find knowledge: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("find knowledge: %w", err)
+	}
+	for i := range out {
+		if err := loadKnowledgeProvenance(ctx, s.db, &out[i]); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// ListActivations returns recorded Seed activations, newest first.
+func (s *CognitiveStore) ListActivations(ctx context.Context, filter cognitive.ActivationFilter) ([]activation.Activation, error) {
+	query := activationSelectColumns + " FROM seed_activations"
+	var where []string
+	var args []any
+	if filter.SeedID != "" {
+		where = append(where, "seed_id = ?")
+		args = append(args, filter.SeedID)
+	}
+	if filter.TaskID != "" {
+		where = append(where, "task_id = ?")
+		args = append(args, filter.TaskID)
+	}
+	if len(where) > 0 {
+		query += " WHERE " + strings.Join(where, " AND ")
+	}
+	query += " ORDER BY created_at DESC, id DESC LIMIT ?"
+	args = append(args, normalizeStoreLimit(filter.Limit))
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list activations: %w", err)
+	}
+	defer rows.Close()
+	var out []activation.Activation
+	for rows.Next() {
+		item, err := scanActivation(rows)
+		if err != nil {
+			return nil, fmt.Errorf("list activations: %w", err)
+		}
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list activations: %w", err)
+	}
+	return out, nil
+}
+
 func (s *CognitiveStore) ListTransitions(ctx context.Context, entityType governance.EntityType, entityID string) ([]governance.CognitiveTransition, error) {
 	rows, err := s.db.QueryContext(ctx,
 		transitionSelectColumns+` FROM cognitive_transitions WHERE entity_type = ? AND entity_id = ? ORDER BY created_at ASC, rowid ASC`,
@@ -212,6 +321,8 @@ const knowledgeSelectColumns = `SELECT id, title, claim, explanation, context, e
 const transitionSelectColumns = `SELECT id, entity_type, entity_id, from_status, to_status, reason, trigger, actor, created_at, metadata`
 
 const auditSelectColumns = `SELECT id, entity_type, entity_id, action, actor, details, created_at, metadata`
+
+const activationSelectColumns = `SELECT id, seed_id, task_id, agent_id, session_id, relevance, activation, rationale, task_description, context, created_at, metadata`
 
 // cognitiveQueryer is satisfied by *sql.DB and *sql.Tx.
 type cognitiveQueryer interface {
@@ -475,6 +586,22 @@ func (t *cognitiveTx) RecordAudit(ctx context.Context, a governance.AuditLog) er
 	return nil
 }
 
+func (t *cognitiveTx) RecordActivation(ctx context.Context, a activation.Activation) error {
+	metadata, err := encodeMetadata(a.Metadata)
+	if err != nil {
+		return fmt.Errorf("encode activation metadata: %w", err)
+	}
+	_, err = t.tx.ExecContext(ctx,
+		`INSERT INTO seed_activations (id, seed_id, task_id, agent_id, session_id, relevance, activation, rationale, task_description, context, created_at, metadata)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.ID, a.SeedID, a.TaskID, a.AgentID, a.SessionID, a.Relevance, a.Activation, a.Rationale,
+		a.TaskDescription, a.Context, formatTimestamp(a.CreatedAt), metadata)
+	if err != nil {
+		return fmt.Errorf("insert seed activation %q: %w", a.ID, err)
+	}
+	return nil
+}
+
 func insertProvenance(ctx context.Context, exec cognitiveExecutor, table, ownerCol, ownerID, refCol string, refs []string) error {
 	if len(refs) == 0 {
 		return nil
@@ -514,17 +641,24 @@ func getMemory(ctx context.Context, q cognitiveQueryer, id string) (*memory.Memo
 		}
 		return nil, fmt.Errorf("load memory %q: %w", id, err)
 	}
-	exps, err := queryStringColumn(ctx, q, `SELECT experience_id FROM memory_source_experiences WHERE memory_id = ? ORDER BY position ASC`, id)
-	if err != nil {
-		return nil, fmt.Errorf("load memory %q experiences: %w", id, err)
+	if err := loadMemoryProvenance(ctx, q, &item); err != nil {
+		return nil, err
 	}
-	events, err := queryStringColumn(ctx, q, `SELECT event_id FROM memory_source_events WHERE memory_id = ? ORDER BY position ASC`, id)
+	return &item, nil
+}
+
+func loadMemoryProvenance(ctx context.Context, q cognitiveQueryer, item *memory.Memory) error {
+	exps, err := queryStringColumn(ctx, q, `SELECT experience_id FROM memory_source_experiences WHERE memory_id = ? ORDER BY position ASC`, item.ID)
 	if err != nil {
-		return nil, fmt.Errorf("load memory %q events: %w", id, err)
+		return fmt.Errorf("load memory %q experiences: %w", item.ID, err)
+	}
+	events, err := queryStringColumn(ctx, q, `SELECT event_id FROM memory_source_events WHERE memory_id = ? ORDER BY position ASC`, item.ID)
+	if err != nil {
+		return fmt.Errorf("load memory %q events: %w", item.ID, err)
 	}
 	item.SourceExperienceIDs = exps
 	item.SourceEventIDs = events
-	return &item, nil
+	return nil
 }
 
 func getKnowledge(ctx context.Context, q cognitiveQueryer, id string) (*knowledge.Knowledge, error) {
@@ -536,12 +670,19 @@ func getKnowledge(ctx context.Context, q cognitiveQueryer, id string) (*knowledg
 		}
 		return nil, fmt.Errorf("load knowledge %q: %w", id, err)
 	}
-	memories, err := queryStringColumn(ctx, q, `SELECT memory_id FROM knowledge_source_memories WHERE knowledge_id = ? ORDER BY position ASC`, id)
+	if err := loadKnowledgeProvenance(ctx, q, &item); err != nil {
+		return nil, err
+	}
+	return &item, nil
+}
+
+func loadKnowledgeProvenance(ctx context.Context, q cognitiveQueryer, item *knowledge.Knowledge) error {
+	memories, err := queryStringColumn(ctx, q, `SELECT memory_id FROM knowledge_source_memories WHERE knowledge_id = ? ORDER BY position ASC`, item.ID)
 	if err != nil {
-		return nil, fmt.Errorf("load knowledge %q provenance: %w", id, err)
+		return fmt.Errorf("load knowledge %q provenance: %w", item.ID, err)
 	}
 	item.SourceMemoryIDs = memories
-	return &item, nil
+	return nil
 }
 
 func (s *CognitiveStore) loadSeedProvenance(ctx context.Context, q cognitiveQueryer, item *seed.Seed) error {
@@ -760,6 +901,89 @@ func scanAudit(sc rowScanner) (governance.AuditLog, error) {
 		return governance.AuditLog{}, fmt.Errorf("audit log %q: %w", a.ID, err)
 	}
 	return a, nil
+}
+
+func scanActivation(sc rowScanner) (activation.Activation, error) {
+	var a activation.Activation
+	var createdAt, metadata string
+	if err := sc.Scan(&a.ID, &a.SeedID, &a.TaskID, &a.AgentID, &a.SessionID, &a.Relevance, &a.Activation,
+		&a.Rationale, &a.TaskDescription, &a.Context, &createdAt, &metadata); err != nil {
+		return activation.Activation{}, err
+	}
+	created, err := parseTimestamp(createdAt)
+	if err != nil {
+		return activation.Activation{}, fmt.Errorf("activation %q created_at: %w", a.ID, err)
+	}
+	a.CreatedAt = created
+	if err := decodeMetadata(metadata, &a.Metadata); err != nil {
+		return activation.Activation{}, fmt.Errorf("activation %q: %w", a.ID, err)
+	}
+	return a, nil
+}
+
+// buildRetrievalWhere builds the parameterized WHERE clause for memory or
+// knowledge candidate selection. Units with 3+ runes use the FTS5 trigram
+// index; shorter units use LIKE with an explicit escape character. IDs and
+// statuses are optional restrictions.
+func buildRetrievalWhere(ftsTable, ftsIDColumn string, likeColumns, ids, statuses, units []string, matchAll bool) (string, []any) {
+	var clauses []string
+	var args []any
+	if len(ids) > 0 {
+		clauses = append(clauses, "id IN ("+placeholders(len(ids))+")")
+		for _, id := range ids {
+			args = append(args, id)
+		}
+	}
+	if len(statuses) > 0 {
+		clauses = append(clauses, "status IN ("+placeholders(len(statuses))+")")
+		for _, status := range statuses {
+			args = append(args, status)
+		}
+	}
+	if len(units) > 0 {
+		unitClauses := make([]string, 0, len(units))
+		var unitArgs []any
+		for _, unit := range units {
+			if utf8.RuneCountInString(unit) >= 3 {
+				unitClauses = append(unitClauses,
+					fmt.Sprintf("id IN (SELECT %s FROM %s WHERE %s MATCH ?)", ftsIDColumn, ftsTable, ftsTable))
+				unitArgs = append(unitArgs, ftsPhrase(unit))
+				continue
+			}
+			like := "%" + escapeLike(unit) + "%"
+			parts := make([]string, 0, len(likeColumns))
+			for _, column := range likeColumns {
+				parts = append(parts, column+` LIKE ? ESCAPE '\'`)
+				unitArgs = append(unitArgs, like)
+			}
+			unitClauses = append(unitClauses, "("+strings.Join(parts, " OR ")+")")
+		}
+		joiner := " AND "
+		if !matchAll {
+			joiner = " OR "
+		}
+		clauses = append(clauses, "("+strings.Join(unitClauses, joiner)+")")
+		args = append(args, unitArgs...)
+	}
+	if len(clauses) == 0 {
+		return "", nil
+	}
+	return " WHERE " + strings.Join(clauses, " AND "), args
+}
+
+func placeholders(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return strings.TrimSuffix(strings.Repeat("?,", n), ",")
+}
+
+func ftsPhrase(unit string) string {
+	return `"` + strings.ReplaceAll(unit, `"`, `""`) + `"`
+}
+
+func escapeLike(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
 
 func requireCognitiveAffected(res sql.Result, kind, id string) error {

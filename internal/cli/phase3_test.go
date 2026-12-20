@@ -313,7 +313,7 @@ func TestCognitiveCLIErrors(t *testing.T) {
 
 	// Pending schema blocks proposal and seed commands.
 	pendingFS := overlayFS(t, map[string]string{
-		"0004_pending.sql": "CREATE TABLE pending_table (id TEXT PRIMARY KEY);",
+		"0005_pending.sql": "CREATE TABLE pending_table (id TEXT PRIMARY KEY);",
 	})
 	for _, args := range [][]string{
 		{"--home", home, "proposal", "list"},
