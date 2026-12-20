@@ -96,7 +96,9 @@ func NewRootCommand(opts Options) *cobra.Command {
 			"Phase 1 provides local initialization, configuration, database migrations\n" +
 			"and environment/database diagnostics. Phase 2 adds the core domain\n" +
 			"(agents, sessions, tasks, lifecycle events), inspection commands and\n" +
-			"database backup/restore.",
+			"database backup/restore. Phase 3 adds the cognitive state layer\n" +
+			"(experiences, memories, knowledge, Seeds), proposal review and Seed\n" +
+			"inspection.",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -114,6 +116,8 @@ func NewRootCommand(opts Options) *cobra.Command {
 		newSessionCmd(e),
 		newTaskCmd(e),
 		newEventCmd(e),
+		newProposalCmd(e),
+		newSeedCmd(e),
 		newBackupCmd(e),
 	)
 	return root

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/alaya-agi/alaya/internal/application/backup"
+	"github.com/alaya-agi/alaya/internal/application/cognitive"
 	"github.com/alaya-agi/alaya/internal/application/lifecycle"
 	"github.com/alaya-agi/alaya/internal/config"
 	"github.com/alaya-agi/alaya/internal/storage/sqlite"
@@ -92,6 +93,15 @@ func (r *Runtime) EventIngestion() (*lifecycle.IngestionService, error) {
 	return lifecycle.NewIngestionService(store, r.Logger, lifecycle.IngestionOptions{
 		PreserveRawPayloads: r.Config.Config.Capture.RawPayloads,
 	}), nil
+}
+
+// Cognitive returns the cognitive-state service (proposals, review and Seed
+// inspection) backed by the open database.
+func (r *Runtime) Cognitive() (*cognitive.Service, error) {
+	if r.db == nil {
+		return nil, errors.New("app: database is not open")
+	}
+	return cognitive.NewService(sqlite.NewCognitiveStore(r.db), r.Logger), nil
 }
 
 func (r *Runtime) lifecycleStore() (lifecycle.Store, error) {

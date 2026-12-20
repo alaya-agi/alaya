@@ -2,7 +2,7 @@
 
 **The cognitive layer for AI Agents.** ALAYA is a local-first cognitive architecture that helps existing AI Agents accumulate experiences, organize knowledge, form governed cognitive dispositions (Seeds), and carry useful context across sessions and tasks.
 
-> Status: **Phase 1 (Project Foundation) — Done.** **Phase 2 — Core Domain & Lifecycle Event Protocol — Done** (including the Phase 2 acceptance and reliability fixes): Agent, Session, Task and Event domain models, the provider-independent `LifecycleEvent` protocol, canonical-JSON idempotent event ingestion with session/task correlation, deterministic out-of-order session lifecycle projection, SQLite persistence (migration `0002`), exclusive-install database backup/restore and CLI inspection commands. **Phase 3 — Cognitive State** is the next milestone; cognitive runtime, MCP server and agent adapters follow in later phases per [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md).
+> Status: **Phase 1 (Project Foundation) — Done.** **Phase 2 — Core Domain & Lifecycle Event Protocol — Done.** **Phase 3 — Cognitive State — Done**: Experience, Memory, Knowledge, Seed and Proposal domain models and persistence, provenance links, `cognitive_transitions`/`audit_logs`, proposal review (`proposal list/approve/reject`) and Seed inspection (`seed list/inspect`). Proposals never modify authoritative cognitive state until explicitly approved; approved Seed proposals create candidate Seeds only. **Phase 4 — Cognitive Runtime** is the next milestone; MCP server and agent adapters follow in later phases per [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md). Design details: [`docs/PHASE3_DESIGN.md`](docs/PHASE3_DESIGN.md).
 >
 > Full product and technical specification: [`docs/mvp-design.md`](docs/mvp-design.md).
 
@@ -52,6 +52,12 @@ alaya session list   # sessions
 alaya task list      # tasks (correlated from events)
 alaya event list     # lifecycle events, most recent first
 
+alaya proposal list                  # cognitive state proposals (newest first)
+alaya proposal approve <id>          # review: apply a pending proposal in one transaction
+alaya proposal reject <id>           # review: reject without creating anything
+alaya seed list                      # Seeds and Seed candidates
+alaya seed inspect <id>              # Seed detail with provenance, transitions and audit history
+
 alaya backup create                  # consistent SQLite snapshot in <data dir>/backups/
 alaya backup restore <file>          # restore into a missing database (stop other ALAYA processes first)
 alaya backup restore <file> --replace  # explicitly overwrite an existing database (stop other ALAYA processes first)
@@ -65,7 +71,7 @@ ALAYA initialized
   data directory: C:\Users\me\AppData\Roaming\alaya
   config file:    C:\Users\me\AppData\Roaming\alaya\config.yaml (created)
   database:       C:\Users\me\AppData\Roaming\alaya\alaya.db
-  schema:         version 2 (applied 2)
+  schema:         version 3 (applied 3)
   instance id:    5c2c2a7e-...
   initialized at: 2026-12-18T08:30:37Z
 
@@ -76,7 +82,7 @@ ALAYA status
   config file:    C:\Users\me\AppData\Roaming\alaya\config.yaml (default, loaded)
   database:       C:\Users\me\AppData\Roaming\alaya\alaya.db (ok, 32.0 KiB)
   sqlite:         3.54.1 (journal: wal, foreign keys: on)
-  schema:         version 2 (up to date)
+  schema:         version 3 (up to date)
   instance:       5c2c2a7e-... (initialized 2026-12-18T08:30:37Z)
 
 > alaya doctor
@@ -88,7 +94,7 @@ ALAYA status
 [ OK ] journal mode: wal
 [ OK ] referential integrity: no foreign key violations
 [ OK ] integrity: ok
-[ OK ] migrations: schema version 2, up to date
+[ OK ] migrations: schema version 3, up to date
 
 doctor: 9 ok, 0 warning(s), 0 failed
 
@@ -120,6 +126,11 @@ Structured logs (slog, `level=INFO ...`) are written to **stderr**; command resu
 | `alaya session list [--agent ID] [--limit N] [--json]` | List sessions (most recent first) |
 | `alaya task list [--agent ID] [--session ID] [--status STATUS] [--limit N] [--json]` | List correlated tasks; status ∈ active, completed, failed, aborted |
 | `alaya event list [--agent ID] [--session ID] [--task ID] [--type TYPE] [--correlation ID] [--limit N] [--json]` | List lifecycle events, most recent occurrence first |
+| `alaya proposal list [--status STATUS] [--type TYPE] [--limit N] [--json]` | List cognitive state proposals (pending, accepted, rejected, superseded) |
+| `alaya proposal approve <id> [--actor NAME] [--note TEXT] [--json]` | Approve a pending proposal: validate provenance, create the entity, proposal transition and audit records in one transaction |
+| `alaya proposal reject <id> [--actor NAME] [--note TEXT] [--json]` | Reject a pending proposal and record the review without creating an entity |
+| `alaya seed list [--status STATUS] [--origin TYPE] [--limit N] [--json]` | List Seeds (candidates are reviewed here) |
+| `alaya seed inspect <id> [--json]` | Show a Seed with source provenance, transition history and audit log |
 | `alaya backup create` | Write a consistent `VACUUM INTO` snapshot to `<data directory>/backups/alaya-<UTC timestamp>-<short id>.db` and verify it read-only |
 | `alaya backup restore <file> [--replace]` | Validate the backup read-only, apply pending migrations to a staged copy, verify it, install it atomically and verify the restored database. Never overwrites an existing database without `--replace`: the no-replace install is an exclusive atomic hard-link operation with no rename fallback, and filesystems without hard links fail explicitly. Stop all ALAYA processes that have the target database open before restoring (maintenance operation) |
 
@@ -143,6 +154,16 @@ alaya --config /path/to/config.yaml status
 - **Task correlation priority:** (1) explicit task ID → (2) correlation ID → (3) existing active task in the same session → (4) create a new task. Associations from rules 3 and 4 are marked inferred in the event metadata (`alaya.correlation.basis`, `alaya.association.reliability`); explicit IDs are explicit associations. Session-scoped events (`session.started`, `session.ended`) without an explicit task or correlation ID stay task-less. Conflicting task/session/agent ownership or a correlation ID mapping to multiple tasks is an error and rolls back — unrelated tasks are never merged.
 - **Session lifecycle and out-of-order events:** lifecycle events are immutable and always preserved; the derived Session projection is deterministic and independent of event arrival order for any consistent event set. Inside the ingestion transaction, ingestion reads the occurrence times of all accepted events carrying the session ID, appends the current event, and recomputes the projection (`session.Session.ApplyProjection`) before inserting the event. `StartedAt` is the earliest occurrence time among all accepted events for the session (including non-lifecycle events), `EndedAt` is the earliest occurrence time among accepted `session.ended` events, and `Status` is `ended` once any `session.ended` is accepted (`active` otherwise). Tie-breaking is by occurrence time: the earliest session event wins `StartedAt` and the earliest ended event wins `EndedAt`. A late or stale `session.started` therefore never reopens an ended session; repeated `session.started`/`session.ended` events with distinct identities stay in history and only tighten the earliest boundaries (exact redeliveries still deduplicate by idempotency key), and equal timestamps are accepted (a zero-duration session has `StartedAt == EndedAt`). Contradictory occurrence orders are rejected explicitly rather than silently discarded: if any accepted `session.started` occurred after any accepted `session.ended` (`max(started) > min(ended)`), ingestion fails with `lifecycle.ErrSessionLifecycleConflict` wrapping `session.ErrLifecycleConflict` and rolls back the transaction, so the conflicting event is not persisted. Projection updates and event insertion share the same transaction (an event whose session ID is resolved from an existing task updates the projection in that transaction too). `ObserveStarted`/`ObserveEnded` remain monotonic single-event helpers for direct callers (`ObserveEnded` also keeps the earliest end). Task terminal-state behavior: the first recorded terminal state and its timestamp win, and stale non-terminal or later terminal events never regress a completed/failed/aborted task.
 - **CLI inspection:** `agent list`, `session list`, `task list`, `event list` reuse the application query service and support `--json`.
+
+## Cognitive State (Phase 3)
+
+- **Entities:** `Experience`, `Memory`, `Knowledge` and `Seed` live in `internal/domain/{experience,memory,knowledge,seed}` (standard library only); proposals, transitions and audit records live in `internal/domain/governance`.
+- **Provenance is mandatory:** an Experience must cite at least one Event; a Memory must cite at least one Experience; Knowledge must cite evidence references; a Seed must cite at least one Experience or Knowledge item. Provenance is stored in relational join tables with foreign keys and stable positions. Seed lineage IDs are validated against existing Seeds when a proposal is applied.
+- **Proposal ≠ adoption:** `internal/application/cognitive` persists proposals as `pending` without touching authoritative state. `approve` validates the typed payload and every referenced record inside one transaction, creates the entity in its initial state, marks the proposal `accepted`/`reviewed_at`, and records proposal + entity transitions and audit logs in that same transaction. `reject` records the transition/audit and creates nothing. A rejected or already-accepted proposal cannot be reviewed again.
+- **Seed proposals never activate:** a Seed payload cannot carry a `status` field; an accepted Seed proposal always creates a `candidate` Seed (strength, confidence and maturity are independent `[0,1]` scores). Candidate → active is forbidden by the domain transition rules (candidate → validated → active).
+- **Payloads are strict:** unknown fields and trailing data are rejected; `confidence`/`strength`/`maturity` must be between 0 and 1. Memory and Knowledge default to `active` and `candidate` respectively unless the payload supplies a valid status.
+- **Migration `0003`:** adds `experiences`, `memories`, `knowledge`, `seeds`, `proposals`, `cognitive_transitions`, `audit_logs` and their provenance join tables, CHECK constraints and indexes. `0001`/`0002` remain immutable. `seed_activations` and `beliefs` are deferred to later phases (activation semantics arrive in Phase 4).
+- **Known Phase 3 limits:** no CLI/MCP command to *create* proposals yet (application service `app.Runtime.Cognitive()` is the shared entry point for CLI/tests and future MCP tools); no Seed adoption/activation command; no belief runtime; macOS/Linux remain cross-compile-only in verification. See [`docs/PHASE3_DESIGN.md`](docs/PHASE3_DESIGN.md) for the full design and test matrix.
 
 ## Backup and Restore
 

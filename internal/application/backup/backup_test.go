@@ -214,7 +214,7 @@ func TestCreateBackupProducesVerifiedSingleFile(t *testing.T) {
 	if !strings.HasPrefix(base, "alaya-") || !strings.HasSuffix(base, ".db") {
 		t.Errorf("backup file name = %q", base)
 	}
-	if created.Info.SchemaVersion != 2 || created.Info.LatestVersion != 2 || created.Info.PendingMigrations != 0 {
+	if created.Info.SchemaVersion != 3 || created.Info.LatestVersion != 3 || created.Info.PendingMigrations != 0 {
 		t.Errorf("backup info = %+v", created.Info)
 	}
 	if created.Info.SizeBytes <= 0 {
@@ -248,7 +248,7 @@ func TestCreateBackupProducesVerifiedSingleFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VerifyFile: %v", err)
 	}
-	if info.SchemaVersion != 2 || info.LatestVersion != 2 || info.PendingMigrations != 0 || info.SizeBytes != created.Info.SizeBytes {
+	if info.SchemaVersion != 3 || info.LatestVersion != 3 || info.PendingMigrations != 0 || info.SizeBytes != created.Info.SizeBytes {
 		t.Errorf("verified info = %+v", info)
 	}
 
@@ -326,7 +326,7 @@ func TestRestoreRequiresExplicitReplaceAndRestoresData(t *testing.T) {
 	if !res.Replaced {
 		t.Error("Replaced = false for an existing target")
 	}
-	if res.Database.SchemaVersion != 2 || res.Database.PendingMigrations != 0 || res.Source.SchemaVersion != 2 {
+	if res.Database.SchemaVersion != 3 || res.Database.PendingMigrations != 0 || res.Source.SchemaVersion != 3 {
 		t.Errorf("restore result = %+v", res)
 	}
 	wantPath, _ := filepath.Abs(env.dbPath)
@@ -355,7 +355,7 @@ func TestRestoreRequiresExplicitReplaceAndRestoresData(t *testing.T) {
 		t.Errorf("restored probe = %+v, err = %v", probe, err)
 	}
 	status, err := sqlite.Status(ctx, env.db, migrations.FS)
-	if err != nil || status.CurrentVersion != 2 || len(status.Pending) != 0 {
+	if err != nil || status.CurrentVersion != 3 || len(status.Pending) != 0 {
 		t.Errorf("restored status = %+v, err = %v", status, err)
 	}
 }
@@ -384,7 +384,7 @@ func TestRestoreToNewLocationAndUpgradeOldSchema(t *testing.T) {
 	if res.Replaced {
 		t.Error("Replaced = true for a target that did not exist")
 	}
-	if res.Database.SchemaVersion != 2 || res.Database.PendingMigrations != 0 {
+	if res.Database.SchemaVersion != 3 || res.Database.PendingMigrations != 0 {
 		t.Errorf("restored info = %+v", res.Database)
 	}
 	if _, err := os.Stat(freshTarget); err != nil {
@@ -429,7 +429,7 @@ func TestRestoreToNewLocationAndUpgradeOldSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("VerifyFile legacy backup: %v", err)
 	}
-	if legacyInfo.SchemaVersion != 1 || legacyInfo.LatestVersion != 2 || legacyInfo.PendingMigrations != 1 {
+	if legacyInfo.SchemaVersion != 1 || legacyInfo.LatestVersion != 3 || legacyInfo.PendingMigrations != 2 {
 		t.Fatalf("legacy backup info = %+v", legacyInfo)
 	}
 
@@ -443,7 +443,7 @@ func TestRestoreToNewLocationAndUpgradeOldSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("restore legacy backup: %v", err)
 	}
-	if upgraded.Source.SchemaVersion != 1 || upgraded.Database.SchemaVersion != 2 || upgraded.Database.PendingMigrations != 0 {
+	if upgraded.Source.SchemaVersion != 1 || upgraded.Database.SchemaVersion != 3 || upgraded.Database.PendingMigrations != 0 {
 		t.Errorf("upgrade restore result = %+v", upgraded)
 	}
 	upgradedDB := openSQLite(t, upgradedPath, false)
@@ -452,7 +452,7 @@ func TestRestoreToNewLocationAndUpgradeOldSchema(t *testing.T) {
 		t.Errorf("instance metadata after upgrade restore: id=%q want %q ok=%v err=%v", storedID, instanceID, ok, err)
 	}
 	status, err := sqlite.Status(ctx, upgradedDB, migrations.FS)
-	if err != nil || status.CurrentVersion != 2 || status.LatestVersion != 2 || len(status.Pending) != 0 {
+	if err != nil || status.CurrentVersion != 3 || status.LatestVersion != 3 || len(status.Pending) != 0 {
 		t.Errorf("status after upgrade restore = %+v, err = %v", status, err)
 	}
 	if _, err := lifecycle.NewQueryService(sqlite.NewLifecycleStore(upgradedDB)).ListEvents(ctx, lifecycle.EventFilter{}); err != nil {
@@ -526,7 +526,7 @@ func TestRestoreRejectsInvalidSourcesWithoutTouchingTarget(t *testing.T) {
 
 	// Source newer than this build supports.
 	extFS := overlayFS(t, map[string]string{
-		"0003_future.sql": "CREATE TABLE future_table (id TEXT PRIMARY KEY);",
+		"0004_future.sql": "CREATE TABLE future_table (id TEXT PRIMARY KEY);",
 	})
 	extEnv := newDataEnv(t, extFS)
 	extEnv.seed()
@@ -610,7 +610,7 @@ func TestServiceEdgeCasesWithFakeStore(t *testing.T) {
 	mustNotExist(t, store.backupDest)
 
 	// Snapshot with pending migrations is rejected and removed.
-	store = &fakeStore{verifyInfo: backup.FileInfo{SchemaVersion: 1, LatestVersion: 2, PendingMigrations: 1}}
+	store = &fakeStore{verifyInfo: backup.FileInfo{SchemaVersion: 1, LatestVersion: 3, PendingMigrations: 1}}
 	svc = backup.NewService(store, backupDir, dbPath)
 	if _, err := svc.Create(ctx); err == nil || !strings.Contains(err.Error(), "pending migration") {
 		t.Fatalf("Create pending error = %v", err)
@@ -625,7 +625,7 @@ func TestServiceEdgeCasesWithFakeStore(t *testing.T) {
 	}
 
 	// Successful create passes the expected directory and returns the info.
-	store = &fakeStore{verifyInfo: backup.FileInfo{SchemaVersion: 2, LatestVersion: 2, SizeBytes: 42}}
+	store = &fakeStore{verifyInfo: backup.FileInfo{SchemaVersion: 3, LatestVersion: 3, SizeBytes: 42}}
 	svc = backup.NewService(store, backupDir, dbPath)
 	created, err := svc.Create(ctx)
 	if err != nil {
@@ -746,7 +746,7 @@ func TestRestoreConcurrentNoReplace(t *testing.T) {
 		if err != nil {
 			t.Fatalf("round %d verify installed target: %v", round, err)
 		}
-		if info.SchemaVersion != 2 || info.LatestVersion != 2 || info.PendingMigrations != 0 {
+		if info.SchemaVersion != 3 || info.LatestVersion != 3 || info.PendingMigrations != 0 {
 			t.Errorf("round %d installed info = %+v", round, info)
 		}
 		db := openSQLite(t, target, false)
@@ -831,7 +831,7 @@ func TestRestoreFailurePreservesExistingDatabase(t *testing.T) {
 		t.Errorf("existing database events after failed restore = %d, want 3", got)
 	}
 	status, err := sqlite.Status(ctx, env.db, migrations.FS)
-	if err != nil || status.CurrentVersion != 2 || status.LatestVersion != 2 || len(status.Pending) != 0 {
+	if err != nil || status.CurrentVersion != 3 || status.LatestVersion != 3 || len(status.Pending) != 0 {
 		t.Errorf("existing database status after failed restore = %+v, err = %v", status, err)
 	}
 }

@@ -154,7 +154,7 @@ func TestConcurrentInitCreatesConfigOnce(t *testing.T) {
 			t.Fatalf("worker %d init: %v\nstdout: %s\nstderr: %s", i, res.err, res.stdout, res.stderr)
 		}
 		requireContains(t, "concurrent init stdout", res.stdout, "ALAYA initialized")
-		requireContains(t, "concurrent init stdout", res.stdout, "version 2")
+		requireContains(t, "concurrent init stdout", res.stdout, "version 3")
 		if strings.Contains(res.stdout, "(created)") {
 			created++
 		}
@@ -209,7 +209,7 @@ func TestConcurrentInitCreatesConfigOnce(t *testing.T) {
 		t.Fatalf("sequential init: %v\n%s", res.err, res.stderr)
 	}
 	requireContains(t, "sequential init stdout", res.stdout, "existing, unchanged")
-	requireContains(t, "sequential init stdout", res.stdout, "version 2 (up to date)")
+	requireContains(t, "sequential init stdout", res.stdout, "version 3 (up to date)")
 	after, err := os.ReadFile(cfgPath)
 	if err != nil {
 		t.Fatalf("read config again: %v", err)
@@ -224,7 +224,7 @@ func TestConcurrentInitCreatesConfigOnce(t *testing.T) {
 		t.Fatalf("doctor: %v\n%s", res.err, res.stdout)
 	}
 	requireContains(t, "doctor stdout", res.stdout, "0 failed")
-	requireContains(t, "doctor stdout", res.stdout, "schema version 2, up to date")
+	requireContains(t, "doctor stdout", res.stdout, "schema version 3, up to date")
 }
 
 func TestInspectionCommands(t *testing.T) {
@@ -479,7 +479,7 @@ func TestInspectionCommandsRequireInitAndCurrentSchema(t *testing.T) {
 		t.Fatalf("init: %v", initRes.err)
 	}
 	pendingFS := overlayFS(t, map[string]string{
-		"0003_pending.sql": "CREATE TABLE pending_table (id TEXT PRIMARY KEY);",
+		"0004_pending.sql": "CREATE TABLE pending_table (id TEXT PRIMARY KEY);",
 	})
 	for _, args := range [][]string{
 		{"--home", home, "task", "list"},
@@ -508,7 +508,7 @@ func TestBackupAndRestoreCLI(t *testing.T) {
 	if res.err != nil {
 		t.Fatalf("backup create: %v\nstdout: %s\nstderr: %s", res.err, res.stdout, res.stderr)
 	}
-	for _, want := range []string{"Backup created", "schema version: 2 (up to date)", "integrity:      ok", filepath.Join(home, "backups")} {
+	for _, want := range []string{"Backup created", "schema version: 3 (up to date)", "integrity:      ok", filepath.Join(home, "backups")} {
 		requireContains(t, "backup create stdout", res.stdout, want)
 	}
 	backupPath := ""
@@ -562,7 +562,7 @@ func TestBackupAndRestoreCLI(t *testing.T) {
 	if res.err != nil {
 		t.Fatalf("backup restore --replace: %v\nstdout: %s\nstderr: %s", res.err, res.stdout, res.stderr)
 	}
-	for _, want := range []string{"Backup restored", "schema:         version 2 (up to date)", "integrity:      ok", "existing database replaced"} {
+	for _, want := range []string{"Backup restored", "schema:         version 3 (up to date)", "integrity:      ok", "existing database replaced"} {
 		requireContains(t, "restore stdout", res.stdout, want)
 	}
 	if got := countEvents(home); got != 6 {
@@ -594,7 +594,7 @@ func TestBackupAndRestoreCLI(t *testing.T) {
 	if strings.Contains(res.stdout, "[FAIL]") || strings.Contains(res.stdout, "[WARN]") {
 		t.Errorf("doctor after restore reported problems:\n%s", res.stdout)
 	}
-	requireContains(t, "doctor after restore stdout", res.stdout, "schema version 2, up to date")
+	requireContains(t, "doctor after restore stdout", res.stdout, "schema version 3, up to date")
 
 	// --- restore to a fresh home (database does not exist) ---
 	freshHome := filepath.Join(sandbox, "restored-home")
@@ -604,7 +604,7 @@ func TestBackupAndRestoreCLI(t *testing.T) {
 	}
 	requireContains(t, "restore fresh stdout", res.stdout, "Backup restored")
 	requireContains(t, "restore fresh stdout", res.stdout, "no (database did not exist)")
-	requireContains(t, "restore fresh stdout", res.stdout, "version 2 (up to date)")
+	requireContains(t, "restore fresh stdout", res.stdout, "version 3 (up to date)")
 	mustExist(t, filepath.Join(freshHome, "alaya.db"))
 	if got := countEvents(freshHome); got != 6 {
 		t.Errorf("events in fresh restored home = %d, want 6", got)
@@ -613,7 +613,7 @@ func TestBackupAndRestoreCLI(t *testing.T) {
 	if res.err != nil {
 		t.Fatalf("status in fresh restored home: %v", res.err)
 	}
-	for _, want := range []string{"alaya.db (ok", "version 2 (up to date)"} {
+	for _, want := range []string{"alaya.db (ok", "version 3 (up to date)"} {
 		requireContains(t, "fresh status stdout", res.stdout, want)
 	}
 

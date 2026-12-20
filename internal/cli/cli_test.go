@@ -119,7 +119,7 @@ func TestInitStatusDoctorConfigShowLifecycle(t *testing.T) {
 	if res.err != nil {
 		t.Fatalf("init: %v\nstdout: %s\nstderr: %s", res.err, res.stdout, res.stderr)
 	}
-	for _, want := range []string{"ALAYA initialized", "created", "version 2 (applied 2)", "instance id:", home} {
+	for _, want := range []string{"ALAYA initialized", "created", "version 3 (applied 3)", "instance id:", home} {
 		requireContains(t, "init stdout", res.stdout, want)
 	}
 	for _, name := range []string{"config.yaml", "alaya.db", "logs", "backups", "skills"} {
@@ -141,7 +141,7 @@ func TestInitStatusDoctorConfigShowLifecycle(t *testing.T) {
 	if res.err != nil {
 		t.Fatalf("second init: %v", res.err)
 	}
-	for _, want := range []string{"existing, unchanged", "version 2 (up to date)", id1} {
+	for _, want := range []string{"existing, unchanged", "version 3 (up to date)", id1} {
 		requireContains(t, "second init stdout", res.stdout, want)
 	}
 	cfgBytes2, err := os.ReadFile(filepath.Join(home, "config.yaml"))
@@ -157,7 +157,7 @@ func TestInitStatusDoctorConfigShowLifecycle(t *testing.T) {
 	if res.err != nil {
 		t.Fatalf("status: %v\nstderr: %s", res.err, res.stderr)
 	}
-	for _, want := range []string{"ALAYA status", "alaya.db (ok", "version 2 (up to date)", "journal: wal", "foreign keys: on", id1, "(flag)"} {
+	for _, want := range []string{"ALAYA status", "alaya.db (ok", "version 3 (up to date)", "journal: wal", "foreign keys: on", id1, "(flag)"} {
 		requireContains(t, "status stdout", res.stdout, want)
 	}
 
@@ -345,7 +345,7 @@ func TestDoctorAndStatusDetectPendingMigrations(t *testing.T) {
 		t.Fatalf("init: %v", res.err)
 	}
 	extra := overlayFS(t, map[string]string{
-		"0003_pending.sql": "CREATE TABLE pending_table (id TEXT PRIMARY KEY);",
+		"0004_pending.sql": "CREATE TABLE pending_table (id TEXT PRIMARY KEY);",
 	})
 
 	res := runCLI(t, sandbox, nil, extra, "--home", home, "status")
@@ -361,20 +361,20 @@ func TestDoctorAndStatusDetectPendingMigrations(t *testing.T) {
 	}
 	requireContains(t, "doctor stdout", res.stdout, "[FAIL] migrations")
 	requireContains(t, "doctor stdout", res.stdout, "1 pending")
-	requireContains(t, "doctor stdout", res.stdout, "schema version 2")
+	requireContains(t, "doctor stdout", res.stdout, "schema version 3")
 
 	res = runCLI(t, sandbox, nil, extra, "--home", home, "init")
 	if res.err != nil {
 		t.Fatalf("init with pending migration: %v\n%s", res.err, res.stdout)
 	}
-	requireContains(t, "init stdout", res.stdout, "version 3")
+	requireContains(t, "init stdout", res.stdout, "version 4")
 	requireContains(t, "init stdout", res.stdout, "applied 1")
 
 	res = runCLI(t, sandbox, nil, extra, "--home", home, "doctor")
 	if res.err != nil {
 		t.Fatalf("doctor after upgrade: %v\n%s\n%s", res.err, res.stdout, res.stderr)
 	}
-	requireContains(t, "doctor stdout", res.stdout, "version 3, up to date")
+	requireContains(t, "doctor stdout", res.stdout, "version 4, up to date")
 }
 
 func TestCancelledContextIsHonored(t *testing.T) {
