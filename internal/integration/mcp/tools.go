@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -163,6 +164,7 @@ func (h *handlers) submitExperience(ctx context.Context, _ *sdk.CallToolRequest,
 		Type:         governance.ProposalExperience,
 		Payload:      payload,
 		SourceTaskID: taskID,
+		EvidenceRefs: evidence,
 		Actor:        actorMCP,
 		Metadata:     proposalMetadata(""),
 	})
@@ -308,8 +310,10 @@ func eventToView(e event.LifecycleEvent) eventView {
 		Reliability:     string(e.Reliability),
 	}
 	if len(e.Payload) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(e.Payload))
+		dec.UseNumber()
 		var payload any
-		if err := json.Unmarshal(e.Payload, &payload); err == nil {
+		if err := dec.Decode(&payload); err == nil {
 			view.Payload = payload
 		}
 	}

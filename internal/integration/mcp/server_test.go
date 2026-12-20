@@ -399,6 +399,16 @@ func TestListToolsAndSchemas(t *testing.T) {
 		ann := byName[name].Annotations
 		if ann == nil || ann.ReadOnlyHint != wantReadOnly {
 			t.Errorf("%s readOnlyHint = %+v, want %v", name, ann, wantReadOnly)
+			continue
+		}
+		if !ann.IdempotentHint {
+			t.Errorf("%s idempotentHint = false, want true for read-only tool", name)
+		}
+		if ann.DestructiveHint == nil || *ann.DestructiveHint {
+			t.Errorf("%s destructiveHint = %v, want false", name, ann.DestructiveHint)
+		}
+		if ann.OpenWorldHint == nil || *ann.OpenWorldHint {
+			t.Errorf("%s openWorldHint = %v, want false", name, ann.OpenWorldHint)
 		}
 	}
 	for _, name := range []string{mcpserver.ToolGetContext, mcpserver.ToolSubmitEvent, mcpserver.ToolSubmitExperience, mcpserver.ToolProposeLearning} {
@@ -590,6 +600,11 @@ func TestSubmitEventTool(t *testing.T) {
 	}); errText == "" || !strings.Contains(errText, "unexpected_field") {
 		t.Errorf("unknown field error = %q", errText)
 	}
+	if errText := env.callErr(mcpserver.ToolSubmitEvent, map[string]any{
+		"event_type": "task.completed", "agent_id": "agent-mcp", "payload": "not-an-object",
+	}); !strings.Contains(errText, "payload") {
+		t.Errorf("invalid payload type error = %q", errText)
+	}
 }
 
 func TestSubmitExperienceTool(t *testing.T) {
@@ -617,6 +632,9 @@ func TestSubmitExperienceTool(t *testing.T) {
 	}, &proposal)
 	if proposal.ID == "" || proposal.ProposalType != "experience" || proposal.Status != "pending" || proposal.SourceTaskID != taskID {
 		t.Fatalf("experience proposal = %+v", proposal)
+	}
+	if len(proposal.EvidenceRefs) != 1 || proposal.EvidenceRefs[0] != eventID {
+		t.Errorf("proposal evidence_refs = %v, want [%s]", proposal.EvidenceRefs, eventID)
 	}
 	if got := env.count("experiences"); got != 0 {
 		t.Errorf("experiences rows = %d, want 0 (proposal is not adoption)", got)
@@ -811,6 +829,7 @@ func TestProposeLearningTool(t *testing.T) {
 		{"missing task id", map[string]any{"task_id": " ", "proposals": validProposals}, "task_id is required"},
 		{"unsupported type", map[string]any{"task_id": taskID, "proposals": []any{map[string]any{"type": "experience", "payload": map[string]any{"summary": "x"}}}}, "unsupported proposal type"},
 		{"missing payload", map[string]any{"task_id": taskID, "proposals": []any{map[string]any{"type": "memory"}}}, "payload is required"},
+		{"invalid payload type", map[string]any{"task_id": taskID, "proposals": []any{map[string]any{"type": "memory", "payload": "not-an-object"}}}, "payload"},
 		{"invalid payload", map[string]any{"task_id": taskID, "proposals": []any{map[string]any{"type": "memory", "payload": map[string]any{"memory_type": "episodic"}}}}, "content is required"},
 		{"atomic batch", map[string]any{"task_id": taskID, "proposals": []any{validProposals[0], map[string]any{"type": "knowledge", "payload": map[string]any{"title": "only title"}}}}, "claim is required"},
 		{"unknown task", map[string]any{"task_id": "missing-task", "proposals": validProposals}, "not found"},
@@ -959,6 +978,63 @@ func TestListSeedsTool(t *testing.T) {
 	}
 	if errText := env.callErr(mcpserver.ToolListSeeds, map[string]any{"query": "!!!"}); !strings.Contains(errText, "seed query has no searchable terms") {
 		t.Errorf("invalid seed query error = %q", errText)
+	}
+}
+
+func TestGetContextToolEmpty(t *testing.T) {
+	env := newTestEnv(t)
+	var out cogcontext.CognitiveContext
+	env.callOK(mcpserver.ToolGetContext, map[string]any{
+		"task_id":          "task-empty",
+		"task_description": "nothing matches this description",
+	}, &out)
+	if out.TaskID != "task-empty" || out.GeneratedAt.IsZero() {
+		t.Errorf("empty context = %+v", out)
+	}
+	if len(out.Memories) != 0 || len(out.Knowledge) != 0 || len(out.Seeds) != 0 {
+		t.Errorf("empty context has items: %+v", out)
+	}
+	if err := out.Validate(); err != nil {
+		t.Errorf("empty context invalid: %v", err)
+	}
+	if got := env.count("seed_activations"); got != 0 {
+		t.Errorf("seed_activations rows = %d, want 0", got)
+	}
+}
+
+func TestSubmitEventPreservesLargeIntegers(t *testing.T) {
+	env := newTestEnv(t)
+	var out struct {
+		Event struct {
+			ID      string          `json:"id"`
+			Payload json.RawMessage `json:"payload"`
+		} `json:"event"`
+	}
+	env.callOK(mcpserver.ToolSubmitEvent, map[string]any{
+		"event_type": "task.started",
+		"agent_id":   "agent-mcp",
+		"payload": map[string]any{
+			"big":    json.Number("9007199254740993"),
+			"huge":   json.Number("18446744073709551615"),
+			"nested": map[string]any{"id": json.Number("-9007199254740993")},
+		},
+	}, &out)
+	for _, want := range []string{"9007199254740993", "18446744073709551615", "-9007199254740993"} {
+		if !strings.Contains(string(out.Event.Payload), want) {
+			t.Errorf("returned payload %s missing %s", out.Event.Payload, want)
+		}
+	}
+	var stored string
+	if err := env.db.QueryRowContext(env.ctx, `SELECT payload FROM events WHERE id = ?`, out.Event.ID).Scan(&stored); err != nil {
+		t.Fatalf("read stored event: %v", err)
+	}
+	for _, want := range []string{"9007199254740993", "18446744073709551615", "-9007199254740993"} {
+		if !strings.Contains(stored, want) {
+			t.Errorf("stored payload %s missing %s", stored, want)
+		}
+	}
+	if strings.Contains(stored, "1.8446744073709552e+19") || strings.Contains(stored, "9007199254740992") {
+		t.Errorf("stored payload lost precision: %s", stored)
 	}
 }
 

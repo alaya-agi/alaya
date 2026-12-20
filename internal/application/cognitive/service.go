@@ -378,6 +378,9 @@ func (s *Service) GetKnowledge(ctx context.Context, id string) (*knowledge.Knowl
 // ListSeeds returns Seeds ordered by creation time, newest first. Query adds
 // a text filter: every query unit must match a searchable Seed field.
 func (s *Service) ListSeeds(ctx context.Context, filter SeedFilter) ([]seed.Seed, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	filter.Status = seed.Status(strings.TrimSpace(string(filter.Status)))
 	filter.OriginType = strings.TrimSpace(filter.OriginType)
 	filter.Query = strings.TrimSpace(filter.Query)

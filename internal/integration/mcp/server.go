@@ -84,9 +84,10 @@ func NewServer(deps Deps) (*sdk.Server, error) {
 
 func registerTools(server *sdk.Server, h *handlers) {
 	readOnly := &sdk.ToolAnnotations{
-		ReadOnlyHint:   true,
-		IdempotentHint: true,
-		OpenWorldHint:  boolPtr(false),
+		ReadOnlyHint:    true,
+		DestructiveHint: boolPtr(false),
+		IdempotentHint:  true,
+		OpenWorldHint:   boolPtr(false),
 	}
 	additive := &sdk.ToolAnnotations{
 		ReadOnlyHint:    false,

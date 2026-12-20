@@ -1,6 +1,8 @@
 package mcp
 
 import (
+	"bytes"
+	"encoding/json"
 	"time"
 
 	"github.com/alaya-agi/alaya/internal/domain/event"
@@ -8,6 +10,25 @@ import (
 	"github.com/alaya-agi/alaya/internal/domain/memory"
 	"github.com/alaya-agi/alaya/internal/domain/seed"
 )
+
+// jsonObject is a JSON object whose numbers are decoded as json.Number
+// instead of float64, so large integers in event and proposal payloads keep
+// their exact digits across the MCP round trip.
+type jsonObject map[string]any
+
+// UnmarshalJSON decodes the object with UseNumber. The SDK's schema
+// validation decodes numbers with UseNumber as well, but its typed unmarshal
+// into the handler input struct does not, hence this custom type.
+func (o *jsonObject) UnmarshalJSON(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var m map[string]any
+	if err := dec.Decode(&m); err != nil {
+		return err
+	}
+	*o = m
+	return nil
+}
 
 // getContextInput mirrors spec §11.1 alaya_get_context. WorkingContext is an
 // optional additive extension mirroring cognitive.ContextRequest.
@@ -27,7 +48,7 @@ type submitEventInput struct {
 	AgentID        string            `json:"agent_id" jsonschema:"agent submitting the event"`
 	SessionID      string            `json:"session_id,omitempty" jsonschema:"optional session id"`
 	TaskID         string            `json:"task_id,omitempty" jsonschema:"optional task id"`
-	Payload        map[string]any    `json:"payload,omitempty" jsonschema:"event payload object; defaults to {}"`
+	Payload        jsonObject        `json:"payload,omitempty" jsonschema:"event payload object; defaults to {}"`
 	OccurredAt     string            `json:"occurred_at,omitempty" jsonschema:"when the event happened in RFC3339 format; defaults to the current time"`
 	CorrelationID  string            `json:"correlation_id,omitempty" jsonschema:"optional correlation id"`
 	IdempotencyKey string            `json:"idempotency_key,omitempty" jsonschema:"optional idempotency key; retries with the same key return the stored event"`
@@ -71,8 +92,8 @@ type listSeedsInput struct {
 // Payload is optional at the schema level so the handler can report a
 // consistent "payload is required" error for omitted or empty payloads.
 type learningProposalInput struct {
-	Type    string         `json:"type" jsonschema:"proposal type: memory, knowledge or seed"`
-	Payload map[string]any `json:"payload,omitempty" jsonschema:"proposal payload matching the typed proposal schema"`
+	Type    string     `json:"type" jsonschema:"proposal type: memory, knowledge or seed"`
+	Payload jsonObject `json:"payload,omitempty" jsonschema:"proposal payload matching the typed proposal schema"`
 }
 
 // proposeLearningInput mirrors spec §11.1 alaya_propose_learning.

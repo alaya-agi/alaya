@@ -52,6 +52,7 @@ func newServeCmd(e *env) *cobra.Command {
 				Reader: nopReadCloser{Reader: e.in()},
 				Writer: nopWriteCloser{Writer: e.out()},
 			}
+			rt.Logger.Info("mcp server starting", "transport", "stdio", "version", buildinfo.Get().Version)
 			runErr := server.Run(cmd.Context(), transport)
 			closeErr := rt.Close()
 			if runErr != nil && !(errors.Is(runErr, context.Canceled) && cmd.Context().Err() != nil) {

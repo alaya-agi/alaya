@@ -123,18 +123,25 @@ Common rules:
   service validation errors as-is; the SDK turns them into `IsError=true` results with
   the message text. Messages keep the service wording (e.g. `task_description is required`,
   `unsupported seed status "x" (supported: ...)`).
-- Outputs are structured objects validated against the inferred output schema. Slices
-  are returned non-nil. Provenance (`source_*_ids`, `evidence_refs`, `activation_id`,
-  `event.id`) is always included.
+- Outputs are structured objects validated against the inferred output schema. Result
+  collections (`results`, `seeds`, `proposals`) are always serialized as arrays; empty
+  optional `omitempty` fields (for example empty sections of `CognitiveContext`) may be
+  omitted on the wire. Provenance (`source_*_ids`, `evidence_refs`, `activation_id`,
+  `event.id`) is included whenever present.
+- Payload numbers are decoded with `UseNumber` (the `jsonObject` input type), so large
+  integers in event and proposal payloads keep their exact digits through validation,
+  canonical JSON and storage instead of being rounded through float64.
 - Logs go to the configured logger (stderr in `alaya serve`); payload contents
   (event payload, experience fields, proposal payloads) are never logged.
 - Tool annotations: read-only tools (`alaya_search_memory`, `alaya_search_knowledge`,
-  `alaya_list_seeds`) set `ReadOnlyHint=true`; the additive write tools
+  `alaya_list_seeds`) set `ReadOnlyHint=true`, `DestructiveHint=false`,
+  `IdempotentHint=true` and `OpenWorldHint=false`; the additive write tools
   (`alaya_get_context` records activations, `alaya_submit_event`,
   `alaya_submit_experience`, `alaya_propose_learning`) set `ReadOnlyHint=false`,
-  `DestructiveHint=false`, `OpenWorldHint=false`; none is marked idempotent except as
-  noted for `alaya_submit_event` with an explicit `idempotency_key` (the annotation is
-  tool-level, so it stays false and the description explains the key).
+  `DestructiveHint=false`, `IdempotentHint=false` and `OpenWorldHint=false` (for
+  `alaya_submit_event` with an explicit `idempotency_key`, the key makes retries
+  idempotent at the application level; the annotation stays false because it is
+  tool-level).
 
 ### 4.1 `alaya_get_context`
 
@@ -221,16 +228,19 @@ type submitExperienceInput struct {
 
 Mapping: creates an Experience proposal via `CreateProposal{Type: ProposalExperience,
 Payload: {task_id, summary, situation, actions, outcome, lessons, evidence_refs,
-source_event_ids, confidence}, SourceTaskID: task_id, Actor: "mcp", Metadata:
-{"submitted_via": "mcp"}}`. Because the domain requires at least one `source_event_id`
-while spec §11.1 only lists `evidence_refs`, `source_event_ids` defaults to
-`evidence_refs` when omitted; if both are empty the handler returns
-`evidence_refs or source_event_ids must contain at least one event id`. `confidence`
-defaults to `0.5` so a spec-shaped call yields a neutral score instead of 0.
-Provenance references (events, task) are validated at approval time; the task must
-already exist (`source_task_id` is checked at creation, `ErrNotFound` surfaces as an
-explicit tool error). Output: `proposalView` (`id`, `proposal_type`, `status`,
-`source_task_id`, `evidence_refs`, `created_at`), with `status: "pending"`.
+source_event_ids, confidence}, SourceTaskID: task_id, EvidenceRefs: evidence_refs,
+Actor: "mcp", Metadata: {"submitted_via": "mcp"}}`. Because the domain requires at
+least one `source_event_id` while spec §11.1 only lists `evidence_refs`,
+`source_event_ids` defaults to `evidence_refs` when omitted; if both are empty the
+handler returns `evidence_refs or source_event_ids must contain at least one event id`.
+`confidence` defaults to `0.5` so a spec-shaped call yields a neutral score instead of
+0. Passing `EvidenceRefs` on the proposal input keeps `proposals.evidence_refs` and
+`proposalView.evidence_refs` populated; approval merges payload and proposal evidence
+with duplicates removed by the Experience normalizer. Provenance references (events,
+task) are validated at approval time; the task must already exist (`source_task_id` is
+checked at creation, `ErrNotFound` surfaces as an explicit tool error). Output:
+`proposalView` (`id`, `proposal_type`, `status`, `source_task_id`, `evidence_refs`,
+`created_at`), with `status: "pending"`.
 
 ### 4.4 `alaya_search_memory` / 4.5 `alaya_search_knowledge`
 
@@ -309,8 +319,9 @@ Mapping: handler trims and validates inputs, then calls
 (`Type`, `Payload` marshalled to JSON, `SourceTaskID: task_id`, `Actor: "mcp"`,
 `Metadata: {"submitted_via": "mcp"}` plus `"summary"` when provided). All proposals
 are created in a single transaction: any validation or persistence failure rolls back
-the whole batch. `type` accepts `memory`, `knowledge`, `seed` (lowercase; `experience`
-is rejected here and belongs to `alaya_submit_experience`); unknown types return
+the whole batch. `type` accepts `memory`, `knowledge`, `seed` case-insensitively
+(trimmed and lowercased; `experience` is rejected here and belongs to
+`alaya_submit_experience`); unknown types return
 `unsupported proposal type "x" (supported: memory, knowledge, seed)`. `payload` is
 optional in the inferred schema so omitted or empty payloads get the handler's
 consistent `proposals[i].payload is required` error. Payloads are strictly validated
@@ -397,15 +408,16 @@ Output: `proposeLearningOutput{TaskID, Summary, Count, Status: "pending", Propos
   - `alaya_get_context`: seeded memory/knowledge/active Seed projected with provenance
     and `activation_id`, activation row persisted with task/agent/session; irrelevant
     or inactive records excluded; missing `task_description` → `IsError`; empty
-    results still valid structured output.
+    results still valid structured output (`TestGetContextToolEmpty`).
   - `alaya_submit_event`: stores event with source `mcp`/`alaya-mcp`, reliability
     `observed`, correlation basis; duplicate with same `idempotency_key` returns
     `duplicate=true` and the original event; invalid `occurred_at`/empty `event_type`
-    → `IsError`; invalid payload type rejected by schema (tool error).
+    → `IsError`; invalid payload type rejected by schema (tool error); large integer
+    payload numbers preserved exactly (`TestSubmitEventPreservesLargeIntegers`).
   - `alaya_submit_experience`: spec-shaped call with `evidence_refs` creates a
-    pending Experience proposal and no authoritative row; `source_event_ids` and
-    `confidence` overrides respected; missing evidence → explicit error; unknown task
-    → `ErrNotFound` text.
+    pending Experience proposal (with `evidence_refs` echoed in the view) and no
+    authoritative row; `source_event_ids` and `confidence` overrides respected; missing
+    evidence → explicit error; unknown task → `ErrNotFound` text.
   - `alaya_propose_learning`: memory/knowledge/seed batch creates three pending
     proposals, no authoritative entities; unsupported type, empty proposals, invalid
     payload → error and no rows created (atomic); approval remains CLI-only.
@@ -422,7 +434,7 @@ Output: `proposeLearningOutput{TaskID, Summary, Count, Status: "pending", Propos
     `alaya_submit_event` then `alaya_list_seeds` / `alaya_get_context`), stdout
     contains only protocol JSON, logs appear on stderr, cancelling the context shuts
     the command down cleanly.
-  - Uninitialized home and pending migration (`0006_pending.sql`) return the standard
+  - Uninitialized home and pending migration (`0005_pending.sql`) return the standard
     actionable errors without starting the server.
   - Help shows `serve`.
 
