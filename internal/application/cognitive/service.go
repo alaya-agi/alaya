@@ -74,10 +74,90 @@ type SeedDetail struct {
 // CreateProposal validates and persists a pending proposal. It never creates
 // authoritative cognitive entities (proposal is not adoption).
 func (s *Service) CreateProposal(ctx context.Context, in CreateProposalInput) (governance.CognitiveProposal, error) {
-	if err := ctx.Err(); err != nil {
+	created, err := s.CreateProposals(ctx, []CreateProposalInput{in})
+	if err != nil {
 		return governance.CognitiveProposal{}, err
 	}
+	return created[0], nil
+}
+
+// preparedProposal holds a validated pending proposal together with its
+// creation transition and audit record, ready to persist in a transaction.
+type preparedProposal struct {
+	proposal   governance.CognitiveProposal
+	transition governance.CognitiveTransition
+	audit      governance.AuditLog
+}
+
+// CreateProposals validates and persists a batch of pending proposals in one
+// transaction. Either every proposal (with its creation transition and audit
+// record) is stored, or nothing is written. It never creates authoritative
+// cognitive entities (proposal is not adoption).
+func (s *Service) CreateProposals(ctx context.Context, inputs []CreateProposalInput) ([]governance.CognitiveProposal, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(inputs) == 0 {
+		return nil, errors.New("at least one proposal is required")
+	}
 	now := s.now().UTC()
+	prepared := make([]preparedProposal, 0, len(inputs))
+	for _, in := range inputs {
+		item, err := s.prepareProposal(in, now)
+		if err != nil {
+			return nil, err
+		}
+		prepared = append(prepared, item)
+	}
+
+	err := s.store.Transaction(ctx, func(tx Tx) error {
+		// An explicit source_task_id is a foreign key on proposals; check it
+		// up front so a missing task maps to ErrNotFound instead of a raw
+		// SQLite constraint failure. Provenance references remain checked at
+		// approval time.
+		checkedTasks := make(map[string]struct{}, len(prepared))
+		for _, item := range prepared {
+			p := item.proposal
+			if p.SourceTaskID != "" {
+				if _, ok := checkedTasks[p.SourceTaskID]; !ok {
+					if err := requireTask(ctx, tx, p.ID, p.SourceTaskID); err != nil {
+						return err
+					}
+					checkedTasks[p.SourceTaskID] = struct{}{}
+				}
+			}
+			if err := tx.CreateProposal(ctx, p); err != nil {
+				return err
+			}
+			if err := recordTransition(ctx, tx, item.transition); err != nil {
+				return err
+			}
+			if err := recordAudit(ctx, tx, item.audit); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]governance.CognitiveProposal, 0, len(prepared))
+	for _, item := range prepared {
+		p := item.proposal
+		s.logger.Info("proposal created",
+			"proposal_id", p.ID,
+			"proposal_type", string(p.ProposalType),
+			"source_task_id", p.SourceTaskID,
+		)
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// prepareProposal validates one proposal input and prepares the pending
+// proposal plus its creation transition and audit record without touching the
+// database.
+func (s *Service) prepareProposal(in CreateProposalInput, now time.Time) (preparedProposal, error) {
 	p := governance.CognitiveProposal{
 		ID:           s.newID(),
 		ProposalType: in.Type,
@@ -90,11 +170,11 @@ func (s *Service) CreateProposal(ctx context.Context, in CreateProposalInput) (g
 	}
 	p.Normalize()
 	if err := p.Validate(); err != nil {
-		return governance.CognitiveProposal{}, err
+		return preparedProposal{}, err
 	}
 	// Validate payload semantics up front without touching the database.
 	if _, err := buildEntity(p, "validation-preview", now); err != nil {
-		return governance.CognitiveProposal{}, err
+		return preparedProposal{}, err
 	}
 	actor := actorOrDefault(in.Actor)
 	metadata := map[string]string{
@@ -105,34 +185,7 @@ func (s *Service) CreateProposal(ctx context.Context, in CreateProposalInput) (g
 	}
 	transition := s.newTransition(governance.EntityProposal, p.ID, "", string(p.Status), "proposal created", "proposal.create", actor, now, metadata)
 	audit := s.newAudit(governance.EntityProposal, p.ID, "proposal.created", actor, fmt.Sprintf("%s proposal created", p.ProposalType), now, metadata)
-
-	err := s.store.Transaction(ctx, func(tx Tx) error {
-		// An explicit source_task_id is a foreign key on proposals; check it
-		// up front so a missing task maps to ErrNotFound instead of a raw
-		// SQLite constraint failure. Provenance references remain checked at
-		// approval time.
-		if p.SourceTaskID != "" {
-			if err := requireTask(ctx, tx, p.ID, p.SourceTaskID); err != nil {
-				return err
-			}
-		}
-		if err := tx.CreateProposal(ctx, p); err != nil {
-			return err
-		}
-		if err := recordTransition(ctx, tx, transition); err != nil {
-			return err
-		}
-		return recordAudit(ctx, tx, audit)
-	})
-	if err != nil {
-		return governance.CognitiveProposal{}, err
-	}
-	s.logger.Info("proposal created",
-		"proposal_id", p.ID,
-		"proposal_type", string(p.ProposalType),
-		"source_task_id", p.SourceTaskID,
-	)
-	return p, nil
+	return preparedProposal{proposal: p, transition: transition, audit: audit}, nil
 }
 
 // ApproveProposal accepts a pending proposal and applies it to authoritative
@@ -322,10 +375,19 @@ func (s *Service) GetKnowledge(ctx context.Context, id string) (*knowledge.Knowl
 	return s.store.GetKnowledge(ctx, id)
 }
 
-// ListSeeds returns Seeds ordered by creation time, newest first.
+// ListSeeds returns Seeds ordered by creation time, newest first. Query adds
+// a text filter: every query unit must match a searchable Seed field.
 func (s *Service) ListSeeds(ctx context.Context, filter SeedFilter) ([]seed.Seed, error) {
 	filter.Status = seed.Status(strings.TrimSpace(string(filter.Status)))
 	filter.OriginType = strings.TrimSpace(filter.OriginType)
+	filter.Query = strings.TrimSpace(filter.Query)
+	filter.Units = nil
+	if filter.Query != "" {
+		filter.Units = queryUnits(filter.Query)
+		if len(filter.Units) == 0 {
+			return nil, errors.New("seed query has no searchable terms")
+		}
+	}
 	filter.Limit = normalizeLimit(filter.Limit)
 	if filter.Status != "" && !filter.Status.Valid() {
 		return nil, fmt.Errorf("unsupported seed status %q (supported: candidate, validated, active, deprecated, retired)", filter.Status)

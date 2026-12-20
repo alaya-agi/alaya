@@ -2,8 +2,8 @@
 // configuration, structured logging and storage together and owns the
 // lifecycle of long-lived resources (open once, close deterministically).
 //
-// CLI commands and the future MCP server both start from this package so they
-// share the same startup and shutdown behavior.
+// CLI commands and the MCP server both start from this package so they share
+// the same startup and shutdown behavior.
 package app
 
 import (

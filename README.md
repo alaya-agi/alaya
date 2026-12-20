@@ -2,7 +2,7 @@
 
 **The cognitive layer for AI Agents.** ALAYA is a local-first cognitive architecture that helps existing AI Agents accumulate experiences, organize knowledge, form governed cognitive dispositions (Seeds), and carry useful context across sessions and tasks.
 
-> Status: **Phase 1 (Project Foundation) — Done.** **Phase 2 — Core Domain & Lifecycle Event Protocol — Done.** **Phase 3 — Cognitive State — Done.** **Phase 4 — Cognitive Runtime — Done**: Memory/Knowledge retrieval (exact ID/tag/metadata/status filters, SQLite FTS5 trigram full-text candidates, rule-based relevance ranking), task context projection (`CognitiveContext` with provenance, uncertainties and character/section limits), Seed applicability filtering and distinct relevance/activation scoring, and independently recorded Seed activations (`seed_activations`). Proposals never modify authoritative cognitive state until explicitly approved; approved Seed proposals create candidate Seeds only; only `active` Seeds are activated for context. **Phase 5 — MCP Server** is the next milestone; agent adapters follow per [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md). Design details: [`docs/PHASE3_DESIGN.md`](docs/PHASE3_DESIGN.md), [`docs/PHASE4_DESIGN.md`](docs/PHASE4_DESIGN.md).
+> Status: **Phase 1 (Project Foundation) — Done.** **Phase 2 — Core Domain & Lifecycle Event Protocol — Done.** **Phase 3 — Cognitive State — Done.** **Phase 4 — Cognitive Runtime — Done** (retrieval, context projection, Seed activation recording). **Phase 5 — MCP Server — Done**: `alaya serve` runs a stdio MCP server exposing seven tools — `alaya_get_context`, `alaya_submit_event`, `alaya_submit_experience`, `alaya_search_memory`, `alaya_search_knowledge`, `alaya_list_seeds`, `alaya_propose_learning` — as thin adapters over the same application services the CLI uses. MCP tools never approve or adopt proposals; submitted experiences and learning proposals stay `pending` until human review. **Phase 6 — Agent Integrations** is the next milestone; Claude Code / Codex adapters follow per [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md). Design details: [`docs/PHASE3_DESIGN.md`](docs/PHASE3_DESIGN.md), [`docs/PHASE4_DESIGN.md`](docs/PHASE4_DESIGN.md), [`docs/PHASE5_DESIGN.md`](docs/PHASE5_DESIGN.md).
 >
 > Full product and technical specification: [`docs/mvp-design.md`](docs/mvp-design.md).
 
@@ -62,6 +62,8 @@ alaya memory search --query parser   # ranked Memory search (exact id/tag/metada
 alaya knowledge search --query parser  # ranked Knowledge search (defaults to supported + validated)
 alaya context build --task T --description "Fix parser bug"  # context projection; records Seed activations
 alaya activation list                # recorded Seed activations (independent from Seed state)
+
+alaya serve                          # run the MCP server over stdio (for MCP clients/agents)
 
 alaya backup create                  # consistent SQLite snapshot in <data dir>/backups/
 alaya backup restore <file>          # restore into a missing database (stop other ALAYA processes first)
@@ -140,6 +142,7 @@ Structured logs (slog, `level=INFO ...`) are written to **stderr**; command resu
 | `alaya knowledge search [--query TEXT] [--id ID]... [--status STATUS]... [--meta key=value]... [--limit N] [--json]` | Search Knowledge: all query units must match; defaults to `supported` and `validated`; includes provenance |
 | `alaya context build --task ID --description TEXT [--context TEXT] [--agent ID] [--session ID] [--memory-limit N] [--knowledge-limit N] [--seed-limit N] [--max-chars N] [--json]` | Build a cognitive context projection and record applicable active Seed activations in one transaction |
 | `alaya activation list [--seed ID] [--task ID] [--limit N] [--json]` | List recorded Seed activations, newest first |
+| `alaya serve` | Run the MCP server over stdin/stdout (protocol on stdout, logs on stderr). Requires an initialized database at the current schema version; exits when the client disconnects or on SIGINT/SIGTERM |
 | `alaya backup create` | Write a consistent `VACUUM INTO` snapshot to `<data directory>/backups/alaya-<UTC timestamp>-<short id>.db` and verify it read-only |
 | `alaya backup restore <file> [--replace]` | Validate the backup read-only, apply pending migrations to a staged copy, verify it, install it atomically and verify the restored database. Never overwrites an existing database without `--replace`: the no-replace install is an exclusive atomic hard-link operation with no rename fallback, and filesystems without hard links fail explicitly. Stop all ALAYA processes that have the target database open before restoring (maintenance operation) |
 
@@ -152,7 +155,7 @@ alaya --home /path/to/data init     # override the data directory
 alaya --config /path/to/config.yaml status
 ```
 
-`alaya serve` (MCP server, Phase 5) and Seed adoption/contribution evaluation workflows arrive with later phases.
+Seed adoption/contribution evaluation workflows and Claude Code / Codex agent integrations arrive with later phases.
 
 ## Lifecycle Events (Phase 2)
 
@@ -181,6 +184,40 @@ alaya --config /path/to/config.yaml status
 - **Seed activation:** only `active` Seeds are considered. Applicability terms (whitespace/punctuation split of `applicability`; empty means broadly applicable) must match the task text; `relevance = 0.6 × applicabilityFit + 0.4 × textOverlap` and `activation = relevance × (0.4·strength + 0.3·confidence + 0.3·maturity)` are distinct values, rounded to 4 decimals; Seed sorts by activation DESC, relevance DESC, `created_at` DESC, ID ASC. Seeds are never modified (no counters); each projected Seed gets a `seed_activations` row via one transaction and its `activation_id` in the projection; repeated builds append new activations.
 - **Limits & transparency:** defaults 5 Memories / 5 Knowledge / 3 Seeds and a 4000-rune projected text budget (max 50 per section, 100000 runes). Items are admitted in section order Memories → Knowledge → Seeds by rank; oversized items are skipped and reported in `uncertainties`. Uncertainties also note that Seed activation is contextual (not causal contribution), low Seed maturity (`< 0.5`) and non-`validated` Knowledge. `constraints` stays empty (no authoritative constraint store yet).
 - **Migration `0004`:** adds `seed_activations` (CHECK scores in `[0,1]`, FK to `seeds`) and rebuildable FTS5 trigram tables `memory_fts`/`knowledge_fts` with insert/update/delete sync triggers and backfill. `0001`–`0003` remain immutable. See [`docs/PHASE4_DESIGN.md`](docs/PHASE4_DESIGN.md) for schemas, formulas and the test matrix.
+
+## MCP Server (Phase 5)
+
+`alaya serve` runs the ALAYA MCP server over stdin/stdout using the official Go SDK (`github.com/modelcontextprotocol/go-sdk` v1.9.1). Register it in an MCP client, for example:
+
+```json
+{
+  "mcpServers": {
+    "alaya": {
+      "command": "alaya",
+      "args": ["serve"]
+    }
+  }
+}
+```
+
+Tools (all structured inputs/outputs with provenance; tool errors surface as explicit `isError` results):
+
+| Tool | Purpose |
+|---|---|
+| `alaya_get_context` | Build the task context projection (Memories, Knowledge, applicable active Seeds, uncertainties). Records Seed activation rows |
+| `alaya_submit_event` | Submit a lifecycle event through the idempotent ingestion service (source `mcp` / `alaya-mcp`, reliability `observed`); optional `idempotency_key` makes retries safe |
+| `alaya_submit_experience` | Submit an Experience as a **pending** proposal (`evidence_refs` default to `source_event_ids`; `confidence` defaults to `0.5`) |
+| `alaya_search_memory` | Ranked Memory search with provenance (default status `active`, limit 10) |
+| `alaya_search_knowledge` | Ranked Knowledge search with provenance (default statuses `supported`/`validated`, limit 10) |
+| `alaya_list_seeds` | List Seeds with optional `query`, `status` and `limit` filters |
+| `alaya_propose_learning` | Submit several Memory/Knowledge/Seed proposals as pending in one transaction |
+
+Notes:
+
+- Protocol messages use **stdout** only; structured logs go to stderr. The command fails with the standard hints when the database is uninitialized or migrations are pending.
+- No MCP tool approves, rejects or adopts proposals, and there is no raw database access tool. Review stays in the CLI (`alaya proposal approve/reject`).
+- `alaya_get_context` is additive: it records `seed_activations` rows just like `context build`; Seed rows are never modified.
+- Events submitted through the generic tool are tagged provider `mcp`; provider-specific identity and hooks arrive with the Phase 6 adapters.
 
 ## Backup and Restore
 
@@ -255,7 +292,7 @@ go build ./...
 
 GitHub Actions CI (`.github/workflows/ci.yml`) runs on pushes and pull requests: `gofmt -l .` gate, `go vet ./...`, `go test ./... -count=1`, `go test -race ./... -count=1`, `go build ./...`, and CGO-free cross-compilation for windows/amd64, darwin/arm64, linux/amd64 and linux/arm64.
 
-Tests never touch your real profile: config/CLI tests inject temp home/config directories and every CLI test passes `--home` (or `ALAYA_HOME`) pointing into `t.TempDir()`. SQLite tests run against real database files in temp directories (no mocks), including migration upgrades from `0001` to `0004`, idempotent and concurrent event ingestion across connections, out-of-order/duplicate session lifecycle events, deterministic projection across repeated events and ingestion orders, conflict rollbacks, canonical-JSON idempotency, proposal creation/review transactions (strict payloads, missing provenance rollbacks, concurrent approval, pending-only updates), Seed provenance inspection, Phase 4 retrieval/context/activation behavior (FTS5 and Chinese bigram matching, ranking, metadata/tag/status filters, applicability and activation formulas, projections with provenance/uncertainties, character budgets, independent activation recording, migration `0004` trigger sync and constraints), exclusive no-replace restore (including concurrent restores, unsupported hard-link filesystems, orphan sidecars, concurrent-creation races and failures preserving the existing database and sidecars), replace-mode sidecar cleanup, and backup/restore round trips. Runtime tests run on Windows; macOS and Linux builds are verified by cross-compilation only (windows/amd64, darwin/arm64, linux/amd64 and linux/arm64 all cross-compile).
+Tests never touch your real profile: config/CLI tests inject temp home/config directories and every CLI test passes `--home` (or `ALAYA_HOME`) pointing into `t.TempDir()`. SQLite tests run against real database files in temp directories (no mocks), including migration upgrades from `0001` to `0004`, idempotent and concurrent event ingestion across connections, out-of-order/duplicate session lifecycle events, deterministic projection across repeated events and ingestion orders, conflict rollbacks, canonical-JSON idempotency, proposal creation/review transactions (strict payloads, missing provenance rollbacks, concurrent approval, pending-only updates), Seed provenance inspection, Phase 4 retrieval/context/activation behavior (FTS5 and Chinese bigram matching, ranking, metadata/tag/status filters, applicability and activation formulas, projections with provenance/uncertainties, character budgets, independent activation recording, migration `0004` trigger sync and constraints), exclusive no-replace restore (including concurrent restores, unsupported hard-link filesystems, orphan sidecars, concurrent-creation races and failures preserving the existing database and sidecars), replace-mode sidecar cleanup, backup/restore round trips, and Phase 5 MCP behavior (tool schemas/annotations, all seven tools over the SDK in-memory transport against real SQLite, batch proposal atomicity, Seed query filtering, and `alaya serve` end-to-end over injected stdin/stdout pipes with SDK client plus uninitialized/pending-migration guards). Runtime tests run on Windows; macOS and Linux builds are verified by cross-compilation only (windows/amd64, darwin/arm64, linux/amd64 and linux/arm64 all cross-compile).
 
 Repository layout:
 
@@ -263,7 +300,7 @@ Repository layout:
 cmd/alaya/                     CLI entry point (signal context, exit handling)
 internal/app/                  composition root and runtime lifecycle
 internal/buildinfo/            version metadata
-internal/cli/                  Cobra commands: lifecycle inspection, cognitive proposal/seed, retrieval/context/activation, backup
+internal/cli/                  Cobra commands: lifecycle inspection, cognitive proposal/seed, retrieval/context/activation, serve (MCP stdio), backup
 internal/config/               configuration schema, precedence, validation, template
 internal/logging/              slog setup
 internal/domain/{agent,session,task,event}/       pure domain models and lifecycle event protocol
@@ -272,6 +309,7 @@ internal/domain/{activation,cogcontext}/          activation records and context
 internal/application/lifecycle/  ingestion, correlation, query services + persistence ports
 internal/application/cognitive/  proposals/review, retrieval, context projection, Seed activations + persistence ports
 internal/application/backup/     backup/restore services + storage port
+internal/integration/mcp/      MCP server over stdio: seven tools, schemas and structured output
 internal/storage/sqlite/       SQLite connection, migrations, metadata, health, lifecycle/cognitive stores, backup engine (VACUUM INTO, staged verified restore, exclusive install)
 migrations/                    embedded versioned SQL migrations (0001_init, 0002_lifecycle_core, 0003_cognitive_state, 0004_cognitive_runtime)
 .github/workflows/ci.yml       formatting, vet, tests, build and cross-compile CI
@@ -282,3 +320,4 @@ Design documents:
 
 - [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md) — specification analysis, package boundaries, SQLite and MCP strategy, milestones, testing, risks.
 - [`docs/TECHNICAL_DECISIONS.md`](docs/TECHNICAL_DECISIONS.md) — verified dependency choices, licenses, configuration, storage, lifecycle and backup decisions.
+- [`docs/PHASE5_DESIGN.md`](docs/PHASE5_DESIGN.md) — MCP server tool contracts, go-sdk facts and test matrix.

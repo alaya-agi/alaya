@@ -96,6 +96,11 @@ func (s *CognitiveStore) ListSeeds(ctx context.Context, filter cognitive.SeedFil
 		where = append(where, "origin_type = ?")
 		args = append(args, filter.OriginType)
 	}
+	for _, unit := range filter.Units {
+		like := "%" + escapeLike(strings.ToLower(unit)) + "%"
+		where = append(where, `(LOWER(name) LIKE ? ESCAPE '\' OR LOWER(description) LIKE ? ESCAPE '\' OR LOWER(disposition) LIKE ? ESCAPE '\' OR LOWER(applicability) LIKE ? ESCAPE '\' OR LOWER(expected_effect) LIKE ? ESCAPE '\')`)
+		args = append(args, like, like, like, like, like)
+	}
 	query := seedSelectColumns + " FROM seeds"
 	if len(where) > 0 {
 		query += " WHERE " + strings.Join(where, " AND ")

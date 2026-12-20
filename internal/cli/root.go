@@ -20,6 +20,7 @@ import (
 type Options struct {
 	Out       io.Writer
 	Err       io.Writer
+	In        io.Reader
 	LookupEnv func(string) (string, bool)
 
 	// Migrations overrides the embedded migration filesystem (tests).
@@ -49,6 +50,13 @@ func (e *env) errOut() io.Writer {
 		return e.opts.Err
 	}
 	return os.Stderr
+}
+
+func (e *env) in() io.Reader {
+	if e.opts.In != nil {
+		return e.opts.In
+	}
+	return os.Stdin
 }
 
 func (e *env) migrationsFS() fs.FS {
@@ -99,7 +107,7 @@ func NewRootCommand(opts Options) *cobra.Command {
 			"database backup/restore. Phase 3 adds the cognitive state layer\n" +
 			"(experiences, memories, knowledge, Seeds), proposal review and Seed\n" +
 			"inspection. Phase 4 adds retrieval, context projection and Seed\n" +
-			"activation recording.",
+			"activation recording. Phase 5 adds the MCP server over stdio.",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -123,6 +131,7 @@ func NewRootCommand(opts Options) *cobra.Command {
 		newKnowledgeCmd(e),
 		newContextCmd(e),
 		newActivationCmd(e),
+		newServeCmd(e),
 		newBackupCmd(e),
 	)
 	return root

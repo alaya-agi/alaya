@@ -1,0 +1,154 @@
+// Package mcp exposes the ALAYA cognitive services as a Model Context
+// Protocol server. Handlers are thin adapters: they validate and translate
+// inputs, call the shared application services and shape structured outputs.
+//
+// The package never touches SQLite directly and never approves or adopts
+// proposals; all writes go through the application services and their
+// transactions.
+package mcp
+
+import (
+	"errors"
+	"log/slog"
+	"time"
+
+	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/alaya-agi/alaya/internal/application/cognitive"
+	"github.com/alaya-agi/alaya/internal/application/lifecycle"
+)
+
+// Tool names exposed by the ALAYA MCP server.
+const (
+	ToolGetContext       = "alaya_get_context"
+	ToolSubmitEvent      = "alaya_submit_event"
+	ToolSubmitExperience = "alaya_submit_experience"
+	ToolSearchMemory     = "alaya_search_memory"
+	ToolSearchKnowledge  = "alaya_search_knowledge"
+	ToolListSeeds        = "alaya_list_seeds"
+	ToolProposeLearning  = "alaya_propose_learning"
+)
+
+// ToolNames lists every tool registered by NewServer in registration order.
+var ToolNames = []string{
+	ToolGetContext,
+	ToolSubmitEvent,
+	ToolSubmitExperience,
+	ToolSearchMemory,
+	ToolSearchKnowledge,
+	ToolListSeeds,
+	ToolProposeLearning,
+}
+
+// Deps carries the application services and metadata used by the MCP server.
+type Deps struct {
+	Cognitive *cognitive.Service
+	Ingestion *lifecycle.IngestionService
+	Logger    *slog.Logger
+	Version   string
+}
+
+// NewServer builds the MCP server and registers the seven ALAYA tools. It
+// performs no database access; the services are used only when tools run.
+func NewServer(deps Deps) (*sdk.Server, error) {
+	if deps.Cognitive == nil {
+		return nil, errors.New("mcp: cognitive service is required")
+	}
+	if deps.Ingestion == nil {
+		return nil, errors.New("mcp: event ingestion service is required")
+	}
+	version := deps.Version
+	if version == "" {
+		version = "dev"
+	}
+	server := sdk.NewServer(&sdk.Implementation{
+		Name:    "alaya",
+		Title:   "ALAYA cognitive layer",
+		Version: version,
+	}, &sdk.ServerOptions{
+		Instructions: "ALAYA is a local cognitive layer for AI agents. " +
+			"Submit lifecycle events with alaya_submit_event, retrieve task context with alaya_get_context, " +
+			"search memories, knowledge and Seeds with the search tools, and submit experiences or learning " +
+			"proposals as pending proposals. Proposals never change authoritative state until explicitly reviewed.",
+		Logger: deps.Logger,
+	})
+	h := &handlers{
+		cognitive: deps.Cognitive,
+		ingestion: deps.Ingestion,
+		version:   version,
+		now:       time.Now,
+	}
+	registerTools(server, h)
+	return server, nil
+}
+
+func registerTools(server *sdk.Server, h *handlers) {
+	readOnly := &sdk.ToolAnnotations{
+		ReadOnlyHint:   true,
+		IdempotentHint: true,
+		OpenWorldHint:  boolPtr(false),
+	}
+	additive := &sdk.ToolAnnotations{
+		ReadOnlyHint:    false,
+		DestructiveHint: boolPtr(false),
+		IdempotentHint:  false,
+		OpenWorldHint:   boolPtr(false),
+	}
+
+	sdk.AddTool(server, &sdk.Tool{
+		Name: ToolGetContext,
+		Description: "Retrieve relevant cognitive context for a task: matching Memories, Knowledge and " +
+			"applicable active Seeds with relevance, provenance and uncertainties. Also records one Seed " +
+			"activation row per projected Seed. Describe the task in task_description.",
+		Annotations: additive,
+	}, h.getContext)
+
+	sdk.AddTool(server, &sdk.Tool{
+		Name: ToolSubmitEvent,
+		Description: "Submit an Agent lifecycle event (for example task.started, task.completed, tool.failed). " +
+			"Returns the stored normalized event, whether it was a duplicate and how it was correlated to a " +
+			"session/task. Pass idempotency_key to make retries safe. Events submitted this way carry source " +
+			"provider \"mcp\" and reliability \"observed\".",
+		Annotations: additive,
+	}, h.submitEvent)
+
+	sdk.AddTool(server, &sdk.Tool{
+		Name: ToolSubmitExperience,
+		Description: "Submit an interpreted Experience for a task as a pending cognitive proposal. Never " +
+			"creates authoritative state until a human approves the proposal. evidence_refs or source_event_ids " +
+			"must contain at least one event id.",
+		Annotations: additive,
+	}, h.submitExperience)
+
+	sdk.AddTool(server, &sdk.Tool{
+		Name: ToolSearchMemory,
+		Description: "Search historical Memories by full-text query (all terms must match). Returns ranked " +
+			"results with relevance and provenance. Default status is active; default limit is 10.",
+		Annotations: readOnly,
+	}, h.searchMemory)
+
+	sdk.AddTool(server, &sdk.Tool{
+		Name: ToolSearchKnowledge,
+		Description: "Search structured Knowledge by full-text query (all terms must match). Returns ranked " +
+			"results with relevance and provenance. Default statuses are supported and validated; default limit is 10.",
+		Annotations: readOnly,
+	}, h.searchKnowledge)
+
+	sdk.AddTool(server, &sdk.Tool{
+		Name: ToolListSeeds,
+		Description: "List Seeds and their current status. Optional query matches Seed name, description, " +
+			"disposition, applicability and expected effect (all terms must match); optional status filters " +
+			"candidate, validated, active, deprecated or retired.",
+		Annotations: readOnly,
+	}, h.listSeeds)
+
+	sdk.AddTool(server, &sdk.Tool{
+		Name: ToolProposeLearning,
+		Description: "Submit learning proposals (Memory, Knowledge or Seed) derived from a task as pending " +
+			"cognitive proposals in one transaction. The tool never adopts or approves proposals; a human " +
+			"reviews them later.",
+		Annotations: additive,
+	}, h.proposeLearning)
+}
+
+func boolPtr(v bool) *bool { return &v }

@@ -47,7 +47,13 @@ type ProposalFilter struct {
 type SeedFilter struct {
 	Status     seed.Status
 	OriginType string
-	Limit      int
+	// Query filters Seeds by searchable text (name, description, disposition,
+	// applicability, expected_effect); every query unit must match.
+	Query string
+	// Units is derived from Query by Service.ListSeeds. Adapters match every
+	// unit against the searchable text columns.
+	Units []string
+	Limit int
 }
 
 // Store is the persistence port required by the cognitive service.
