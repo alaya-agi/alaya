@@ -522,6 +522,42 @@ func TestCreateProposalPayloadValidation(t *testing.T) {
 	}
 }
 
+func TestCreateProposalMissingSourceTask(t *testing.T) {
+	env := newTestEnv(t)
+	seeded := env.seedTask()
+	ctx := context.Background()
+
+	// An explicit source_task_id is checked before insert so a missing task is
+	// reported as ErrNotFound instead of a raw foreign-key failure.
+	_, err := env.svc.CreateProposal(ctx, cognitive.CreateProposalInput{
+		Type:         governance.ProposalExperience,
+		Payload:      marshal(t, experiencePayload("missing-task", seeded.eventIDs)),
+		SourceTaskID: "missing-task",
+		Actor:        "tester",
+	})
+	if !errors.Is(err, cognitive.ErrNotFound) {
+		t.Fatalf("CreateProposal missing source_task_id error = %v, want ErrNotFound", err)
+	}
+	for _, table := range []string{"proposals", "cognitive_transitions", "audit_logs"} {
+		if n := env.count(table); n != 0 {
+			t.Errorf("%s rows after failed create = %d, want 0", table, n)
+		}
+	}
+
+	// source_task_id stays optional: the payload may name an existing task.
+	p, err := env.svc.CreateProposal(ctx, cognitive.CreateProposalInput{
+		Type:    governance.ProposalExperience,
+		Payload: marshal(t, experiencePayload(seeded.taskID, seeded.eventIDs)),
+		Actor:   "tester",
+	})
+	if err != nil {
+		t.Fatalf("CreateProposal without source_task_id: %v", err)
+	}
+	if p.Status != governance.ProposalPending || p.SourceTaskID != "" {
+		t.Errorf("proposal = %+v", p)
+	}
+}
+
 func TestRejectProposal(t *testing.T) {
 	env := newTestEnv(t)
 	seeded := env.seedTask()

@@ -107,6 +107,15 @@ func (s *Service) CreateProposal(ctx context.Context, in CreateProposalInput) (g
 	audit := s.newAudit(governance.EntityProposal, p.ID, "proposal.created", actor, fmt.Sprintf("%s proposal created", p.ProposalType), now, metadata)
 
 	err := s.store.Transaction(ctx, func(tx Tx) error {
+		// An explicit source_task_id is a foreign key on proposals; check it
+		// up front so a missing task maps to ErrNotFound instead of a raw
+		// SQLite constraint failure. Provenance references remain checked at
+		// approval time.
+		if p.SourceTaskID != "" {
+			if err := requireTask(ctx, tx, p.ID, p.SourceTaskID); err != nil {
+				return err
+			}
+		}
 		if err := tx.CreateProposal(ctx, p); err != nil {
 			return err
 		}

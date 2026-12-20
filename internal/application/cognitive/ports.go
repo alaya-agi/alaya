@@ -73,6 +73,8 @@ type Store interface {
 type Tx interface {
 	GetProposal(ctx context.Context, id string) (*governance.CognitiveProposal, error)
 	CreateProposal(ctx context.Context, p governance.CognitiveProposal) error
+	// UpdateProposal persists the review outcome and must only match a
+	// proposal that is still pending.
 	UpdateProposal(ctx context.Context, p governance.CognitiveProposal) error
 
 	// Existence checks used to validate provenance references inside the

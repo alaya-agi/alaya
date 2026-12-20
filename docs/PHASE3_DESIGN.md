@@ -133,9 +133,11 @@ Payloads are strict JSON objects (unknown fields rejected, no trailing data).
 
 ### 3.2 Service operations
 
-- `CreateProposal(ctx, input)`: validates type/payload semantics (without
-  checking referenced IDs yet) and persists a pending proposal plus
-  `proposal: "" → pending` transition and `proposal.created` audit record.
+- `CreateProposal(ctx, input)`: validates type/payload semantics and, when an
+  explicit `source_task_id` is supplied, that the task exists (missing →
+  `ErrNotFound`; other referenced IDs are checked at approval time); persists
+  a pending proposal plus `proposal: "" → pending` transition and
+  `proposal.created` audit record.
   It never writes Experience/Memory/Knowledge/Seed rows (proposal ≠ adoption).
 - `ApproveProposal(ctx, id, ReviewOptions{Actor, Note})`: in one transaction:
   1. load proposal, require `pending`;
@@ -185,7 +187,11 @@ Tables: `experiences`, `experience_source_events`, `memories`,
   cover 0002 → 0003 preserving existing rows and checksums.
 - `SeedStore`/`LifecycleStore` style: application declares `Store`/`Tx` ports;
   `internal/storage/sqlite.CognitiveStore` implements them and returns domain
-  types; UNIQUE/FK failures map to explicit sentinel errors.
+  types. `CreateProposal` checks an explicit `source_task_id` through
+  `TaskExists` and maps a missing task to `cognitive.ErrNotFound`;
+  `UpdateProposal` matches `status = 'pending'` rows only, returning
+  `governance.ErrNotPending` when a decided proposal would be overwritten, so
+  stale/concurrent reviews can never change an accepted or rejected proposal.
 
 ## 5. CLI
 
@@ -208,11 +214,16 @@ go through `slog` without payload contents.
 - SQLite migration test: 0002 → 0003 upgrade preserving agents/sessions/tasks/
   events and checksums; schema constraint checks.
 - Application integration tests on real SQLite: proposal creation touches no
-  authoritative entity; approve each type creates entity + provenance + joins;
-  missing provenance references roll back proposal and entity; reject records
-  history and creates nothing; payload unknown fields/invalid values rejected;
-  seed proposal always yields candidate; repeated approve rejected; list
-  filters/limits; InspectSeed returns provenance and transition/audit history.
+  authoritative entity; missing explicit `source_task_id` fails with
+  `ErrNotFound` and persists nothing; approve each type creates entity +
+  provenance + joins; missing provenance references roll back proposal and
+  entity; reject records history and creates nothing; payload unknown
+  fields/invalid values rejected; seed proposal always yields candidate;
+  repeated approve rejected; list filters/limits; InspectSeed returns
+  provenance and transition/audit history.
+- Storage test: `UpdateProposal` only updates pending proposals (a second
+  review returns `governance.ErrNotPending` and leaves the decided row
+  unchanged); missing proposal → `cognitive.ErrNotFound`.
 - CLI integration tests in `t.TempDir()` sandbox: proposal list/approve/reject
   (text + JSON), seed list/inspect (text + JSON), uninitialized/pending-schema
   errors, invalid filters.

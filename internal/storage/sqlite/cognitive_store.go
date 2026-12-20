@@ -277,13 +277,25 @@ func (t *cognitiveTx) UpdateProposal(ctx context.Context, p governance.Cognitive
 	if p.ReviewedAt != nil {
 		reviewedAt = formatTimestamp(*p.ReviewedAt)
 	}
+	// Status is part of the predicate: only a pending proposal may be reviewed,
+	// so a concurrent or stale update can never overwrite a decided proposal.
 	res, err := t.tx.ExecContext(ctx,
-		`UPDATE proposals SET status = ?, reviewed_at = ?, metadata = ? WHERE id = ?`,
+		`UPDATE proposals SET status = ?, reviewed_at = ?, metadata = ? WHERE id = ? AND status = 'pending'`,
 		string(p.Status), reviewedAt, metadata, p.ID)
 	if err != nil {
 		return fmt.Errorf("update proposal %q: %w", p.ID, err)
 	}
 	if err := requireCognitiveAffected(res, "proposal", p.ID); err != nil {
+		if errors.Is(err, cognitive.ErrNotFound) {
+			var one int
+			checkErr := t.tx.QueryRowContext(ctx, "SELECT 1 FROM proposals WHERE id = ?", p.ID).Scan(&one)
+			if checkErr == nil {
+				return fmt.Errorf("%w: proposal %q", governance.ErrNotPending, p.ID)
+			}
+			if !errors.Is(checkErr, sql.ErrNoRows) {
+				return fmt.Errorf("check proposal %q status: %w", p.ID, checkErr)
+			}
+		}
 		return err
 	}
 	return nil

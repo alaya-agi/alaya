@@ -106,7 +106,7 @@ ID                                    TYPE              AGENT    SESSION    TASK
 > alaya backup create
 Backup created
   file:           C:\Users\me\AppData\Roaming\alaya\backups\alaya-20260201T100500Z-1a2b3c4d.db
-  schema version: 2 (up to date)
+  schema version: 3 (up to date)
   size:           32.0 KiB
   integrity:      ok
 ```
@@ -129,7 +129,7 @@ Structured logs (slog, `level=INFO ...`) are written to **stderr**; command resu
 | `alaya proposal list [--status STATUS] [--type TYPE] [--limit N] [--json]` | List cognitive state proposals (pending, accepted, rejected, superseded) |
 | `alaya proposal approve <id> [--actor NAME] [--note TEXT] [--json]` | Approve a pending proposal: validate provenance, create the entity, proposal transition and audit records in one transaction |
 | `alaya proposal reject <id> [--actor NAME] [--note TEXT] [--json]` | Reject a pending proposal and record the review without creating an entity |
-| `alaya seed list [--status STATUS] [--origin TYPE] [--limit N] [--json]` | List Seeds (candidates are reviewed here) |
+| `alaya seed list [--status STATUS] [--origin TYPE] [--limit N] [--json]` | List Seeds (new Seeds are created only as `candidate` by approved Seed proposals) |
 | `alaya seed inspect <id> [--json]` | Show a Seed with source provenance, transition history and audit log |
 | `alaya backup create` | Write a consistent `VACUUM INTO` snapshot to `<data directory>/backups/alaya-<UTC timestamp>-<short id>.db` and verify it read-only |
 | `alaya backup restore <file> [--replace]` | Validate the backup read-only, apply pending migrations to a staged copy, verify it, install it atomically and verify the restored database. Never overwrites an existing database without `--replace`: the no-replace install is an exclusive atomic hard-link operation with no rename fallback, and filesystems without hard links fail explicitly. Stop all ALAYA processes that have the target database open before restoring (maintenance operation) |
@@ -143,7 +143,7 @@ alaya --home /path/to/data init     # override the data directory
 alaya --config /path/to/config.yaml status
 ```
 
-`alaya serve` (MCP server) and cognitive commands (`memory search`, `seed list`, `proposal ...`) arrive with later phases.
+`alaya serve` (MCP server) and cognitive runtime commands (`memory search`, retrieval, Seed activation and context projection) arrive with later phases.
 
 ## Lifecycle Events (Phase 2)
 
@@ -159,7 +159,7 @@ alaya --config /path/to/config.yaml status
 
 - **Entities:** `Experience`, `Memory`, `Knowledge` and `Seed` live in `internal/domain/{experience,memory,knowledge,seed}` (standard library only); proposals, transitions and audit records live in `internal/domain/governance`.
 - **Provenance is mandatory:** an Experience must cite at least one Event; a Memory must cite at least one Experience; Knowledge must cite evidence references; a Seed must cite at least one Experience or Knowledge item. Provenance is stored in relational join tables with foreign keys and stable positions. Seed lineage IDs are validated against existing Seeds when a proposal is applied.
-- **Proposal ≠ adoption:** `internal/application/cognitive` persists proposals as `pending` without touching authoritative state. `approve` validates the typed payload and every referenced record inside one transaction, creates the entity in its initial state, marks the proposal `accepted`/`reviewed_at`, and records proposal + entity transitions and audit logs in that same transaction. `reject` records the transition/audit and creates nothing. A rejected or already-accepted proposal cannot be reviewed again.
+- **Proposal ≠ adoption:** `internal/application/cognitive` persists proposals as `pending` without touching authoritative state. Creating a proposal validates type, payload semantics and, when an explicit `source_task_id` is supplied, that the task exists (missing → `ErrNotFound`); provenance references are checked at approval time. `approve` validates the typed payload and every referenced record inside one transaction, creates the entity in its initial state, marks the proposal `accepted`/`reviewed_at`, and records proposal + entity transitions and audit logs in that same transaction. `reject` records the transition/audit and creates nothing. A rejected or already-accepted proposal cannot be reviewed again, and the storage update only matches proposals still in `pending`.
 - **Seed proposals never activate:** a Seed payload cannot carry a `status` field; an accepted Seed proposal always creates a `candidate` Seed (strength, confidence and maturity are independent `[0,1]` scores). Candidate → active is forbidden by the domain transition rules (candidate → validated → active).
 - **Payloads are strict:** unknown fields and trailing data are rejected; `confidence`/`strength`/`maturity` must be between 0 and 1. Memory and Knowledge default to `active` and `candidate` respectively unless the payload supplies a valid status.
 - **Migration `0003`:** adds `experiences`, `memories`, `knowledge`, `seeds`, `proposals`, `cognitive_transitions`, `audit_logs` and their provenance join tables, CHECK constraints and indexes. `0001`/`0002` remain immutable. `seed_activations` and `beliefs` are deferred to later phases (activation semantics arrive in Phase 4).
@@ -238,7 +238,7 @@ go build ./...
 
 GitHub Actions CI (`.github/workflows/ci.yml`) runs on pushes and pull requests: `gofmt -l .` gate, `go vet ./...`, `go test ./... -count=1`, `go test -race ./... -count=1`, `go build ./...`, and CGO-free cross-compilation for windows/amd64, darwin/arm64, linux/amd64 and linux/arm64.
 
-Tests never touch your real profile: config/CLI tests inject temp home/config directories and every CLI test passes `--home` (or `ALAYA_HOME`) pointing into `t.TempDir()`. SQLite tests run against real database files in temp directories (no mocks), including migration upgrades from `0001` to `0002`, idempotent and concurrent event ingestion across connections, out-of-order/duplicate session lifecycle events, deterministic projection across repeated events and ingestion orders, conflict rollbacks, canonical-JSON idempotency, exclusive no-replace restore (including concurrent restores, unsupported hard-link filesystems, orphan sidecars, concurrent-creation races and failures preserving the existing database and sidecars), replace-mode sidecar cleanup, and backup/restore round trips. Runtime tests run on Windows; macOS and Linux builds are verified by cross-compilation only (windows/amd64, darwin/arm64, linux/amd64 and linux/arm64 all cross-compile).
+Tests never touch your real profile: config/CLI tests inject temp home/config directories and every CLI test passes `--home` (or `ALAYA_HOME`) pointing into `t.TempDir()`. SQLite tests run against real database files in temp directories (no mocks), including migration upgrades from `0001` to `0003`, idempotent and concurrent event ingestion across connections, out-of-order/duplicate session lifecycle events, deterministic projection across repeated events and ingestion orders, conflict rollbacks, canonical-JSON idempotency, proposal creation/review transactions (strict payloads, missing provenance rollbacks, concurrent approval, pending-only updates), Seed provenance inspection, exclusive no-replace restore (including concurrent restores, unsupported hard-link filesystems, orphan sidecars, concurrent-creation races and failures preserving the existing database and sidecars), replace-mode sidecar cleanup, and backup/restore round trips. Runtime tests run on Windows; macOS and Linux builds are verified by cross-compilation only (windows/amd64, darwin/arm64, linux/amd64 and linux/arm64 all cross-compile).
 
 Repository layout:
 
@@ -246,14 +246,16 @@ Repository layout:
 cmd/alaya/                     CLI entry point (signal context, exit handling)
 internal/app/                  composition root and runtime lifecycle
 internal/buildinfo/            version metadata
-internal/cli/                  Cobra commands (Phase 1 + inspection/backup commands)
+internal/cli/                  Cobra commands: lifecycle inspection, cognitive proposal/seed, backup
 internal/config/               configuration schema, precedence, validation, template
 internal/logging/              slog setup
-internal/domain/{agent,session,task,event}/  pure domain models and lifecycle event protocol
+internal/domain/{agent,session,task,event}/       pure domain models and lifecycle event protocol
+internal/domain/{experience,memory,knowledge,seed,governance}/  cognitive state models, proposal review and audit records
 internal/application/lifecycle/  ingestion, correlation, query services + persistence ports
+internal/application/cognitive/  proposal creation/review, Seed inspection + persistence ports
 internal/application/backup/     backup/restore services + storage port
-internal/storage/sqlite/       SQLite connection, migrations, metadata, health, lifecycle store, backup engine (VACUUM INTO, staged verified restore, exclusive install)
-migrations/                    embedded versioned SQL migrations (0001_init, 0002_lifecycle_core)
+internal/storage/sqlite/       SQLite connection, migrations, metadata, health, lifecycle/cognitive stores, backup engine (VACUUM INTO, staged verified restore, exclusive install)
+migrations/                    embedded versioned SQL migrations (0001_init, 0002_lifecycle_core, 0003_cognitive_state)
 .github/workflows/ci.yml       formatting, vet, tests, build and cross-compile CI
 docs/                          specification, implementation plan, technical decisions
 ```
