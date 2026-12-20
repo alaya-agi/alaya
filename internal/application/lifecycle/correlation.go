@@ -145,11 +145,14 @@ func (s *IngestionService) trackSession(ctx context.Context, tx Tx, evt *event.L
 //  1. explicit task ID (provider task ID)
 //  2. explicit correlation ID
 //  3. existing active task in the same session
-//  4. create a new task
+//  4. create a new task for task-initiating events (prompt.submitted and
+//     task.started)
 //
-// Session-scoped events (session.started / session.ended) without an explicit
-// task or correlation ID stay unassigned. Associations resolved by rules 3 and
-// 4 are marked inferred; explicit IDs are explicit associations.
+// Session-scoped events (session.started / session.ended) and non-initiating
+// events (tool events, extension events, task lifecycle events without a task
+// ID) stay unassigned when no active task exists in the session; they never
+// create a task on their own. Associations resolved by rules 3 and 4 are marked
+// inferred; explicit IDs are explicit associations.
 func (s *IngestionService) correlateTask(ctx context.Context, tx Tx, evt *event.LifecycleEvent, now time.Time) (TaskCorrelation, error) {
 	switch {
 	case evt.TaskID != "":
@@ -211,10 +214,13 @@ func (s *IngestionService) correlateSessionTask(ctx context.Context, tx Tx, evt 
 		case err == nil:
 			return s.assignExistingTask(ctx, tx, evt, existing, BasisActiveSessionTask)
 		case errors.Is(err, ErrNotFound):
-			// No active task in this session: create one below.
+			// No active task in this session; only task-initiating events create one.
 		default:
 			return TaskCorrelation{}, fmt.Errorf("find active task for session %q: %w", evt.SessionID, err)
 		}
+	}
+	if !startsTask(evt.EventType) {
+		return TaskCorrelation{Basis: BasisUnassigned}, nil
 	}
 	id := s.newID()
 	created := s.buildTask(id, evt)
@@ -225,6 +231,13 @@ func (s *IngestionService) correlateSessionTask(ctx context.Context, tx Tx, evt 
 		return TaskCorrelation{}, fmt.Errorf("create task %q: %w", created.ID, err)
 	}
 	return TaskCorrelation{TaskID: created.ID, Basis: BasisNewTask, Inferred: true, CreatedTask: true}, nil
+}
+
+// startsTask reports whether an event type may create a new inferred task when
+// its session has no active task. Tool, extension and task-lifecycle events
+// stay unassigned instead of leaving behind an empty "Untitled task".
+func startsTask(t event.EventType) bool {
+	return t == event.EventPromptSubmitted || t == event.EventTaskStarted
 }
 
 // assignExistingTask validates that the event may join the task, applies

@@ -626,6 +626,65 @@ func TestTaskCorrelationPriority(t *testing.T) {
 	}
 }
 
+func TestNonInitiatingEventsStayUnassignedWithoutActiveTask(t *testing.T) {
+	env := newTestEnv(t)
+
+	// Tool, extension and task-lifecycle events without a task ID must not
+	// create a task on their own when the session has no active task.
+	for i, evtType := range []event.EventType{
+		event.EventType("claude.hook.notification"),
+		event.EventType("context.compacting"),
+		event.EventToolStarted,
+		event.EventTaskUpdated,
+		event.EventTaskCompleted,
+	} {
+		evt := baseEvent()
+		evt.SessionID = "session-dormant"
+		evt.EventType = evtType
+		evt.OccurredAt = at(10, i)
+		evt.Payload = json.RawMessage(`{}`)
+		res := env.mustIngest(evt)
+		if res.Correlation.Basis != lifecycle.BasisUnassigned || res.Correlation.CreatedTask || res.Event.TaskID != "" {
+			t.Errorf("%s correlation = %+v, task = %q; want unassigned", evtType, res.Correlation, res.Event.TaskID)
+		}
+		if res.Event.Metadata[lifecycle.MetaCorrelationBasis] != string(lifecycle.BasisUnassigned) {
+			t.Errorf("%s metadata = %+v", evtType, res.Event.Metadata)
+		}
+		if _, ok := res.Event.Metadata[lifecycle.MetaAssociationReliability]; ok {
+			t.Errorf("%s unassigned event has association reliability: %+v", evtType, res.Event.Metadata)
+		}
+	}
+	if tasks := env.tasks(lifecycle.TaskFilter{}); len(tasks) != 0 {
+		t.Fatalf("non-initiating events created tasks: %+v", tasks)
+	}
+
+	// A prompt in the same session creates the inferred task, and later
+	// non-initiating events attach to it through rule 3.
+	prompt := baseEvent()
+	prompt.SessionID = "session-dormant"
+	prompt.OccurredAt = at(10, 10)
+	res := env.mustIngest(prompt)
+	if res.Correlation.Basis != lifecycle.BasisNewTask || !res.Correlation.CreatedTask {
+		t.Fatalf("prompt correlation = %+v", res.Correlation)
+	}
+	taskID := res.Event.TaskID
+	if taskID == "" {
+		t.Fatal("prompt did not assign a task id")
+	}
+	tool := baseEvent()
+	tool.SessionID = "session-dormant"
+	tool.EventType = event.EventToolStarted
+	tool.OccurredAt = at(10, 11)
+	tool.Payload = json.RawMessage(`{}`)
+	res = env.mustIngest(tool)
+	if res.Correlation.Basis != lifecycle.BasisActiveSessionTask || res.Event.TaskID != taskID || res.Correlation.CreatedTask {
+		t.Errorf("tool correlation = %+v, task = %q want %q", res.Correlation, res.Event.TaskID, taskID)
+	}
+	if tasks := env.tasks(lifecycle.TaskFilter{}); len(tasks) != 1 || tasks[0].ID != taskID {
+		t.Errorf("tasks = %+v, want only %q", tasks, taskID)
+	}
+}
+
 func TestSessionScopedEventsHonorExplicitTask(t *testing.T) {
 	env := newTestEnv(t)
 	// session.started with an explicit task ID still joins that task.

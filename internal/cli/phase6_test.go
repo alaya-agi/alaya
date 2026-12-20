@@ -422,8 +422,12 @@ func TestHookCLIHelpAndSkill(t *testing.T) {
 	for _, want := range []string{
 		"name: alaya",
 		"alaya_get_context",
+		"task_id",
+		"task_description",
 		"alaya_submit_experience",
+		"summary",
 		"alaya_propose_learning",
+		"proposals",
 		"pending",
 		"secrets",
 		"observed facts",

@@ -126,7 +126,7 @@ alaya hook codex  ─► codex.Normalize  ─┘
 | `source.adapter` | `claude-hooks` or `codex-hooks` |
 | `agent_id` | fixed provider agent identity: `claude-code` or `codex` (hook payload `agent_id` is a subagent id and is stored as `provider_agent_id` instead) |
 | `session_id` | provider `session_id` (required; missing → explicit adapter error) |
-| `task_id` | left empty; ingestion correlation attaches events to the session's active inferred task (or creates one for prompt events) |
+| `task_id` | left empty; ingestion correlation attaches events to the session's active inferred task. Only task-initiating events (`prompt.submitted`, `task.started`) create one when no active task exists; other events stay unassigned |
 | `occurred_at` / `observed_at` | hook input has no timestamp → both set to the ingestion time (UTC; injectable `Now` for tests) |
 | `reliability` | always `observed` for hook events; never upgraded |
 | `metadata` | `provider_event`: original provider hook event name |
@@ -195,15 +195,20 @@ The hook CLI honors `capture` from the config:
 Adapters redact before anything is returned to the caller (requirement: adapters redact
 before persisting payloads):
 
-1. **Sensitive keys** — values are replaced with `"[REDACTED]"` when the lowercased key
-   (with `-` normalized to `_`) equals or ends with `_<suffix>` for: `authorization`,
-   `cookie`, `password`, `passwd`, `secret`, `token`, `api_key`, `apikey`,
-   `access_key`, `private_key`, `credential`, `credentials`. Nested objects and arrays
-   are traversed; numbers decoded with `UseNumber` stay exact.
-2. **Secret-like substrings** in any string value: `Bearer <16+ chars>`, `sk-…` (16+),
-   `ghp_/gho_/ghu_/ghs_/ghr_…` (20+), `github_pat_…`, `AKIA…` (16 chars),
-   `xox[baprs]-…`, `key=value` style assignments for `api_key`/`access_token`/
-   `refresh_token`/`client_secret`/`password`/`passwd`/`secret`, and credentials inside
+1. **Sensitive keys** — values are replaced with `"[REDACTED]"` when the key
+   (normalized to snake_case, so `camelCase`, `PascalCase`, kebab-case and
+   `-`/`_` variants are equivalent) equals or ends with `_<suffix>` for:
+   `authorization`, `cookie`, `password`, `passwd`, `secret`, `token`, `api_key`,
+   `apikey`, `access_key`, `private_key`, `credential`, `credentials`; names
+   starting with `authorization_` (for example `authorization_header`) are also
+   treated as credential-bearing. Nested objects and arrays are traversed;
+   numbers decoded with `UseNumber` stay exact.
+2. **Secret-like substrings** in any string value: `Bearer <16+ chars>`,
+   `Authorization: Basic …`, `sk-…` (16+), `ghp_/gho_/ghu_/ghs_/ghr_…` (20+),
+   `github_pat_…`, `AKIA…` (16 chars), `xox[baprs]-…`, `key=value` style
+   assignments for `api_key`/`access_token`/`refresh_token`/`auth_token`/`token`/
+   `client_secret`/`password`/`passwd`/`secret`/`secret_access_key` (any value
+   length, including quoted values containing spaces), and credentials inside
    URLs (`scheme://user:password@host`).
 
 Limitations: free-form text that does not match these patterns (for example a

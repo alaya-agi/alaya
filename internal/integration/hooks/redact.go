@@ -3,15 +3,16 @@ package hooks
 import (
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 // redacted replaces sensitive values in normalized payloads and raw events.
 const redacted = "[REDACTED]"
 
-// sensitiveKeyParts lists lowercase key names or suffixes (after replacing
-// "-" with "_") whose values are replaced wholesale. Suffix matching catches
-// names such as client_secret, access_token or x_api_key while leaving
-// unrelated keys like max_tokens untouched.
+// sensitiveKeyParts lists lowercase key names or suffixes (after normalizing
+// key names to snake_case) whose values are replaced wholesale. Suffix matching
+// catches names such as client_secret, access_token, accessToken or
+// customApiKey while leaving unrelated keys like max_tokens untouched.
 var sensitiveKeyParts = []string{
 	"authorization",
 	"cookie",
@@ -27,16 +28,48 @@ var sensitiveKeyParts = []string{
 	"credentials",
 }
 
+// secretKeyPattern matches the key part of free-form "key=value" or
+// "key: value" assignments inside strings.
+const secretKeyPattern = `api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?access[_-]?key|token|client[_-]?secret|password|passwd|secret`
+
+// snakeKey normalizes camelCase, PascalCase, kebab-case and acronym key names
+// to lowercase snake_case so suffix matching does not depend on the naming
+// style (accessToken -> access_token, XApiKey -> x_api_key).
+func snakeKey(key string) string {
+	runes := []rune(strings.TrimSpace(key))
+	var b strings.Builder
+	b.Grow(len(key))
+	for i, r := range runes {
+		switch {
+		case r == '-':
+			b.WriteByte('_')
+		case unicode.IsUpper(r):
+			if i > 0 {
+				prev := runes[i-1]
+				nextLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
+				if unicode.IsLower(prev) || unicode.IsDigit(prev) || (unicode.IsUpper(prev) && nextLower) {
+					b.WriteByte('_')
+				}
+			}
+			b.WriteRune(unicode.ToLower(r))
+		default:
+			b.WriteRune(unicode.ToLower(r))
+		}
+	}
+	return b.String()
+}
+
 // isSensitiveKey reports whether key names a credential-bearing field.
 func isSensitiveKey(key string) bool {
-	k := strings.ToLower(strings.TrimSpace(key))
-	k = strings.ReplaceAll(k, "-", "_")
+	k := snakeKey(key)
 	for _, part := range sensitiveKeyParts {
 		if k == part || strings.HasSuffix(k, "_"+part) {
 			return true
 		}
 	}
-	return false
+	// Credential-bearing header/field names such as authorization_header use
+	// the part as a prefix rather than a suffix.
+	return strings.HasPrefix(k, "authorization_")
 }
 
 // secretPatterns matches common credential formats inside free-form strings
@@ -46,13 +79,36 @@ var secretPatterns = []struct {
 	repl string
 }{
 	{regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{16,}`), `${1}` + redacted},
+	{regexp.MustCompile(`(?i)(\bauthorization\s*[:=]\s*basic\s+)[A-Za-z0-9+/=]+`), `${1}` + redacted},
 	{regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{16,}\b`), redacted},
 	{regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{20,}\b`), redacted},
 	{regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{20,}\b`), redacted},
 	{regexp.MustCompile(`\bAKIA[0-9A-Z]{16}\b`), redacted},
 	{regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}\b`), redacted},
-	{regexp.MustCompile(`(?i)\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|client[_-]?secret|password|passwd|secret)\b(\s*[:=]\s*)(['"]?)([^\s'",}]{8,})`), `${1}${2}${3}` + redacted},
 	{regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://[^/\s:@]+:)([^@\s/]+)(@)`), `${1}` + redacted + `${3}`},
+}
+
+// keyValuePattern matches "key=value" / "key: value" assignments in free-form
+// strings, including quoted values that contain spaces. Values of any length
+// are redacted because the key itself is credential-bearing.
+var keyValuePattern = regexp.MustCompile(`(?i)(?:(` + secretKeyPattern + `)\b)(\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,}]+)`)
+
+// redactKeyValues replaces the value part of key/value assignments while
+// preserving quotes so surrounding JSON-like text stays well-formed.
+func redactKeyValues(s string) string {
+	return keyValuePattern.ReplaceAllStringFunc(s, func(match string) string {
+		loc := keyValuePattern.FindStringSubmatchIndex(match)
+		if loc == nil {
+			return match
+		}
+		prefix := match[:loc[6]]
+		value := match[loc[6]:loc[7]]
+		if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[len(value)-1] == value[0] {
+			quote := string(value[0])
+			return prefix + quote + redacted + quote
+		}
+		return prefix + redacted
+	})
 }
 
 // Redact returns a copy of value with sensitive map values and secret-like
@@ -96,5 +152,5 @@ func redactString(s string) string {
 	for _, p := range secretPatterns {
 		s = p.re.ReplaceAllString(s, p.repl)
 	}
-	return s
+	return redactKeyValues(s)
 }

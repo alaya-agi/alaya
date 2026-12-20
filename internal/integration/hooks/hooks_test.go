@@ -102,6 +102,54 @@ func TestRedact(t *testing.T) {
 	}
 }
 
+func TestRedactCamelCaseKeysAndShortAssignments(t *testing.T) {
+	input := map[string]any{
+		"accessToken":           "tok-secret",
+		"clientSecret":          "client-secret",
+		"customApiKey":          "api-secret",
+		"authorization_header":  "header-secret",
+		"aws_secret_access_key": "aws-secret",
+		"maxTokens":             "keep-tokens",
+		"tokenCount":            42,
+		"text": strings.Join([]string{
+			"password=abc123",
+			`password="my pass phrase"`,
+			"client_secret='short secret'",
+			"Authorization: Basic dXNlcjpwYXNz",
+			"secret=s1",
+			"accessToken=at-1",
+		}, "; "),
+	}
+	out, ok := hooks.Redact(input).(map[string]any)
+	if !ok {
+		t.Fatalf("Redact returned %T", hooks.Redact(input))
+	}
+	for _, key := range []string{
+		"accessToken", "clientSecret", "customApiKey", "authorization_header", "aws_secret_access_key",
+	} {
+		if out[key] != "[REDACTED]" {
+			t.Errorf("%s = %#v, want [REDACTED]", key, out[key])
+		}
+	}
+	if out["maxTokens"] != "keep-tokens" {
+		t.Errorf("maxTokens = %#v, want keep-tokens", out["maxTokens"])
+	}
+	if out["tokenCount"] != 42 {
+		t.Errorf("tokenCount = %#v, want 42", out["tokenCount"])
+	}
+	text, _ := out["text"].(string)
+	for _, leaked := range []string{"abc123", "my pass phrase", "short secret", "dXNlcjpwYXNz", "s1", "at-1"} {
+		if strings.Contains(text, leaked) {
+			t.Errorf("redacted text leaked %q: %q", leaked, text)
+		}
+	}
+	for _, want := range []string{`password=[REDACTED]`, `password="[REDACTED]"`, `client_secret='[REDACTED]'`, "Basic [REDACTED]"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("redacted text missing %q: %q", want, text)
+		}
+	}
+}
+
 func TestPayloadSkipsNilAndRedacts(t *testing.T) {
 	raw, err := hooks.Payload(map[string]any{
 		"nil": nil,
