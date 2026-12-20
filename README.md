@@ -2,7 +2,7 @@
 
 **The cognitive layer for AI Agents.** ALAYA is a local-first cognitive architecture that helps existing AI Agents accumulate experiences, organize knowledge, form governed cognitive dispositions (Seeds), and carry useful context across sessions and tasks.
 
-> Status: **Phase 1 (Project Foundation) — Done.** **Phase 2 — Core Domain & Lifecycle Event Protocol — Done.** **Phase 3 — Cognitive State — Done.** **Phase 4 — Cognitive Runtime — Done** (retrieval, context projection, Seed activation recording). **Phase 5 — MCP Server — Done**: `alaya serve` runs a stdio MCP server exposing seven tools — `alaya_get_context`, `alaya_submit_event`, `alaya_submit_experience`, `alaya_search_memory`, `alaya_search_knowledge`, `alaya_list_seeds`, `alaya_propose_learning` — as thin adapters over the same application services the CLI uses. MCP tools never approve or adopt proposals; submitted experiences and learning proposals stay `pending` until human review. **Phase 6 — Agent Integrations — Done**: `alaya hook claude` and `alaya hook codex` normalize Claude Code and Codex lifecycle hooks into observed events with redaction and capture-policy controls, the MCP server registration and hook configuration are documented below, and the portable Agent Skill lives at `skills/alaya/SKILL.md`. **Phase 7 — Cognitive Learning Loop** is the next milestone per [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md). Design details: [`docs/PHASE3_DESIGN.md`](docs/PHASE3_DESIGN.md), [`docs/PHASE4_DESIGN.md`](docs/PHASE4_DESIGN.md), [`docs/PHASE5_DESIGN.md`](docs/PHASE5_DESIGN.md), [`docs/PHASE6_DESIGN.md`](docs/PHASE6_DESIGN.md).
+> Status: **Phase 1 (Project Foundation) — Done.** **Phase 2 — Core Domain & Lifecycle Event Protocol — Done.** **Phase 3 — Cognitive State — Done.** **Phase 4 — Cognitive Runtime — Done** (retrieval, context projection, Seed activation recording). **Phase 5 — MCP Server — Done**: `alaya serve` runs a stdio MCP server exposing seven tools — `alaya_get_context`, `alaya_submit_event`, `alaya_submit_experience`, `alaya_search_memory`, `alaya_search_knowledge`, `alaya_list_seeds`, `alaya_propose_learning` — as thin adapters over the same application services the CLI uses. MCP tools never approve or adopt proposals; submitted experiences and learning proposals stay `pending` until human review. **Phase 6 — Agent Integrations — Done**: `alaya hook claude` and `alaya hook codex` normalize Claude Code and Codex lifecycle hooks into observed events with redaction and capture-policy controls, the MCP server registration and hook configuration are documented below, and the portable Agent Skill lives at `skills/alaya/SKILL.md`. **Phase 7 — Cognitive Learning Loop — Done**: evaluation proposals (`kind` `experience` or `seed_contribution`) can be submitted through `alaya_propose_learning` and are reviewed into immutable, evidence-backed evaluation records with conservative non-causal conclusions (`causal_status: not_established`); candidate Seeds are governed through `alaya seed adopt|reject|retire` (`candidate -> validated -> active` for adoption); and the Task A → Learning → Task B workflow is verified end to end against real SQLite. Design details: [`docs/PHASE3_DESIGN.md`](docs/PHASE3_DESIGN.md), [`docs/PHASE4_DESIGN.md`](docs/PHASE4_DESIGN.md), [`docs/PHASE5_DESIGN.md`](docs/PHASE5_DESIGN.md), [`docs/PHASE6_DESIGN.md`](docs/PHASE6_DESIGN.md), [`docs/PHASE7_DESIGN.md`](docs/PHASE7_DESIGN.md).
 >
 > Full product and technical specification: [`docs/mvp-design.md`](docs/mvp-design.md).
 
@@ -57,6 +57,11 @@ alaya proposal approve <id>          # review: apply a pending proposal in one t
 alaya proposal reject <id>           # review: reject without creating anything
 alaya seed list                      # Seeds and Seed candidates
 alaya seed inspect <id>              # Seed detail with provenance, transitions and audit history
+alaya seed adopt <id>                # governed adoption: candidate -> validated -> active
+alaya seed reject <id>               # reject a candidate Seed (candidate -> deprecated)
+alaya seed retire <id>               # withdraw a Seed; retired is terminal
+alaya evaluation list                # evidence-backed evaluation records (newest first)
+alaya evaluation inspect <id>        # evaluation record with transitions and audit history
 
 alaya memory search --query parser   # ranked Memory search (exact id/tag/metadata/status filters)
 alaya knowledge search --query parser  # ranked Knowledge search (defaults to supported + validated)
@@ -81,7 +86,7 @@ ALAYA initialized
   data directory: C:\Users\me\AppData\Roaming\alaya
   config file:    C:\Users\me\AppData\Roaming\alaya\config.yaml (created)
   database:       C:\Users\me\AppData\Roaming\alaya\alaya.db
-  schema:         version 4 (applied 4)
+  schema:         version 5 (applied 5)
   instance id:    5c2c2a7e-...
   initialized at: 2026-12-18T08:30:37Z
 
@@ -92,7 +97,7 @@ ALAYA status
   config file:    C:\Users\me\AppData\Roaming\alaya\config.yaml (default, loaded)
   database:       C:\Users\me\AppData\Roaming\alaya\alaya.db (ok, 360.0 KiB)
   sqlite:         3.54.1 (journal: wal, foreign keys: on)
-  schema:         version 4 (up to date)
+  schema:         version 5 (up to date)
   instance:       5c2c2a7e-... (initialized 2026-12-18T08:30:37Z)
 
 > alaya doctor
@@ -104,7 +109,7 @@ ALAYA status
 [ OK ] journal mode: wal
 [ OK ] referential integrity: no foreign key violations
 [ OK ] integrity: ok
-[ OK ] migrations: schema version 4, up to date
+[ OK ] migrations: schema version 5, up to date
 
 doctor: 9 ok, 0 warning(s), 0 failed
 
@@ -116,7 +121,7 @@ ID                                    TYPE              AGENT    SESSION    TASK
 > alaya backup create
 Backup created
   file:           C:\Users\me\AppData\Roaming\alaya\backups\alaya-20260201T100500Z-1a2b3c4d.db
-  schema version: 4 (up to date)
+  schema version: 5 (up to date)
   size:           360.0 KiB
   integrity:      ok
 ```
@@ -136,15 +141,20 @@ Structured logs (slog, `level=INFO ...`) are written to **stderr**; command resu
 | `alaya session list [--agent ID] [--limit N] [--json]` | List sessions (most recent first) |
 | `alaya task list [--agent ID] [--session ID] [--status STATUS] [--limit N] [--json]` | List correlated tasks; status ∈ active, completed, failed, aborted |
 | `alaya event list [--agent ID] [--session ID] [--task ID] [--type TYPE] [--correlation ID] [--limit N] [--json]` | List lifecycle events, most recent occurrence first |
-| `alaya proposal list [--status STATUS] [--type TYPE] [--limit N] [--json]` | List cognitive state proposals (pending, accepted, rejected, superseded) |
+| `alaya proposal list [--status STATUS] [--type TYPE] [--limit N] [--json]` | List cognitive state proposals (types: experience, memory, knowledge, seed, evaluation; statuses: pending, accepted, rejected, superseded) |
 | `alaya proposal approve <id> [--actor NAME] [--note TEXT] [--json]` | Approve a pending proposal: validate provenance, create the entity, proposal transition and audit records in one transaction |
 | `alaya proposal reject <id> [--actor NAME] [--note TEXT] [--json]` | Reject a pending proposal and record the review without creating an entity |
-| `alaya seed list [--status STATUS] [--origin TYPE] [--limit N] [--json]` | List Seeds (new Seeds are created only as `candidate` by approved Seed proposals) |
+| `alaya seed list [--status STATUS] [--origin TYPE] [--limit N] [--json]` | List Seeds (new Seeds are created only as `candidate` by approved Seed proposals; only `active` Seeds are projected) |
 | `alaya seed inspect <id> [--json]` | Show a Seed with source provenance, transition history and audit log |
+| `alaya seed adopt <id> [--actor NAME] [--note TEXT] [--json]` | Governed adoption of a candidate Seed: `candidate -> validated -> active` in one transaction with transitions and audit record; non-candidate/repeated adoption fails explicitly |
+| `alaya seed reject <id> [--actor NAME] [--note TEXT] [--json]` | Reject a candidate Seed (`candidate -> deprecated`) without ever making it active |
+| `alaya seed retire <id> [--actor NAME] [--note TEXT] [--json]` | Withdraw any non-retired Seed to terminal `retired`; history is preserved and later context projections omit it |
 | `alaya memory search [--query TEXT] [--id ID]... [--tag TAG]... [--status STATUS]... [--meta key=value]... [--limit N] [--json]` | Search Memories: all query units must match; defaults to `active`; includes provenance |
 | `alaya knowledge search [--query TEXT] [--id ID]... [--status STATUS]... [--meta key=value]... [--limit N] [--json]` | Search Knowledge: all query units must match; defaults to `supported` and `validated`; includes provenance |
 | `alaya context build --task ID --description TEXT [--context TEXT] [--agent ID] [--session ID] [--memory-limit N] [--knowledge-limit N] [--seed-limit N] [--max-chars N] [--json]` | Build a cognitive context projection and record applicable active Seed activations in one transaction |
 | `alaya activation list [--seed ID] [--task ID] [--limit N] [--json]` | List recorded Seed activations, newest first |
+| `alaya evaluation list [--task ID] [--experience ID] [--seed ID] [--activation ID] [--kind KIND] [--limit N] [--json]` | List evaluation records (`kind`: `experience`, `seed_contribution`), newest first, with exact filters |
+| `alaya evaluation inspect <id> [--json]` | Show an evaluation record with its conclusion, `causal_status`, comparison details, transitions and audit log |
 | `alaya serve` | Run the MCP server over stdin/stdout (protocol on stdout, logs on stderr). Requires an initialized database at the current schema version; exits when the client disconnects or on SIGINT/SIGTERM |
 | `alaya hook claude [--strict]` | Normalize a Claude Code hook JSON payload from stdin and ingest it as an observed lifecycle event. Fail-open by default (errors on stderr, exit 0, stdout always empty); `--strict` returns errors for testing |
 | `alaya hook codex [--strict]` | Normalize a Codex hook JSON payload from stdin and ingest it as an observed lifecycle event (same fail-open contract) |
@@ -160,7 +170,7 @@ alaya --home /path/to/data init     # override the data directory
 alaya --config /path/to/config.yaml status
 ```
 
-Seed adoption/contribution evaluation workflows and Claude Code / Codex agent integrations arrive with later phases.
+Seed adoption, evaluation records and the Task A → Task B learning workflow are available through `seed adopt|reject|retire`, `proposal approve`, `evaluation list|inspect` and the Phase 5 MCP tools; see [Cognitive Learning Loop (Phase 7)](#cognitive-learning-loop-phase-7).
 
 ## Lifecycle Events (Phase 2)
 
@@ -180,7 +190,7 @@ Seed adoption/contribution evaluation workflows and Claude Code / Codex agent in
 - **Seed proposals never activate:** a Seed payload cannot carry a `status` field; an accepted Seed proposal always creates a `candidate` Seed (strength, confidence and maturity are independent `[0,1]` scores). Candidate → active is forbidden by the domain transition rules (candidate → validated → active).
 - **Payloads are strict:** unknown fields and trailing data are rejected; `confidence`/`strength`/`maturity` must be between 0 and 1. Memory and Knowledge default to `active` and `candidate` respectively unless the payload supplies a valid status.
 - **Migration `0003`:** adds `experiences`, `memories`, `knowledge`, `seeds`, `proposals`, `cognitive_transitions`, `audit_logs` and their provenance join tables, CHECK constraints and indexes. `0001`/`0002` remain immutable. `seed_activations` arrived in Phase 4 (migration `0004`); `beliefs` remains deferred to later phases.
-- **Known Phase 3 limits:** proposal creation is available through the MCP tools `alaya_submit_experience` and `alaya_propose_learning` (Phase 5) and the application service `app.Runtime.Cognitive()`, but there is no direct CLI command to create proposals; no Seed adoption/activation command; no belief runtime; macOS/Linux remain cross-compile-only in verification. See [`docs/PHASE3_DESIGN.md`](docs/PHASE3_DESIGN.md) for the full design and test matrix.
+- **Known Phase 3 limits:** proposal creation is available through the MCP tools `alaya_submit_experience` and `alaya_propose_learning` (Phase 5) and the application service `app.Runtime.Cognitive()`, but there is no direct CLI command to create proposals; Seed adoption/rejection/retirement and evaluation records were delivered in Phase 7; no belief runtime; macOS/Linux remain cross-compile-only in verification. See [`docs/PHASE3_DESIGN.md`](docs/PHASE3_DESIGN.md) for the full design and test matrix.
 
 ## Cognitive Runtime (Phase 4)
 
@@ -215,12 +225,12 @@ Tools (all structured inputs/outputs with provenance; tool errors surface as exp
 | `alaya_search_memory` | Ranked Memory search with provenance (default status `active`, limit 10) |
 | `alaya_search_knowledge` | Ranked Knowledge search with provenance (default statuses `supported`/`validated`, limit 10) |
 | `alaya_list_seeds` | List Seeds with optional `query`, `status` and `limit` filters |
-| `alaya_propose_learning` | Submit several Memory/Knowledge/Seed proposals as pending in one transaction |
+| `alaya_propose_learning` | Submit several Memory/Knowledge/Seed/Evaluation proposals as pending in one transaction (never approves/adopts; evaluation proposals become records only after CLI approval) |
 
 Notes:
 
 - Protocol messages use **stdout** only; structured logs go to stderr. The command fails with the standard hints when the database is uninitialized or migrations are pending.
-- No MCP tool approves, rejects or adopts proposals, and there is no raw database access tool. Review stays in the CLI (`alaya proposal approve/reject`).
+- No MCP tool approves, rejects or adopts proposals or Seeds, and there is no raw database access tool. Review/adoption stays in the CLI (`alaya proposal approve/reject`, `alaya seed adopt/reject/retire`).
 - `alaya_get_context` is additive: it records `seed_activations` rows just like `context build`; Seed rows are never modified.
 - Events submitted through the generic tool are tagged provider `mcp`; provider-specific identity comes from the Claude Code and Codex hook adapters (see Agent Integrations).
 
@@ -305,6 +315,15 @@ Codex requires reviewing and trusting non-managed hooks in `/hooks` before they 
 - **Deduplication:** tool, prompt, stop/interrupt and subagent events use provider-stable ids (`tool_use_id`, `prompt_id`/`turn_id`, `agent_id`, `task_id`) for idempotent retries; `SessionStart`, `SessionEnd`, compaction and unknown events have no provider id and are stored per invocation.
 - **Limits:** no automatic installer writes agent config files (use the snippets above); adapters are fixture-tested and the real agents are not run in CI; Codex hooks require trust review and can be disabled by policy; unknown/future hook events are tolerated as `<provider>.hook.<name>`; ALAYA task boundaries are inferred from prompt/Stop events and session correlation.
 
+## Cognitive Learning Loop (Phase 7)
+
+- **Evaluation records:** `internal/domain/evaluation.Record` is an immutable, evidence-backed evaluation with `kind` `experience` (evaluates a completed task/Experience) or `seed_contribution` (evaluates observable behavior around a recorded Seed activation), task/context snapshots, `observed_behavior`, `task_outcome`, required `evidence_refs`, `has_comparison` plus comparison text/task reference, and a conservative `conclusion` (`inconclusive`, `not_attributed`, `consistent_with_comparison`, `inconsistent_with_comparison`). `causal_status` is always `not_established`: activation or a later success never proves causal contribution, comparison-based conclusions require a real comparison, and `causal_status` is rejected in proposal payloads. Evaluations never modify Seed scores/status or activation rows.
+- **Evaluation proposals:** `alaya_propose_learning` accepts proposal `type: "evaluation"` (payload `kind`, `task_id`, optional `experience_id`, `seed_id`, `seed_activation_id`, comparison fields, `evidence_refs`, `task_outcome`, `conclusion`). Like all proposals it is stored `pending`; CLI `alaya proposal approve` validates references in one transaction, creates the evaluation record, and records proposal/evaluation transitions and audit logs (`evaluation.created`). Missing or mismatched references (e.g. an activation belonging to another Seed/task) roll back completely. `alaya evaluation list/inspect` expose records, filters and history.
+- **Seed adoption workflow:** an approved Seed proposal creates a `candidate` only (candidate is never projected or activatable). `alaya seed adopt <id>` explicitly moves `candidate -> validated -> active` in one transaction and records both transitions plus `seed.adopted` audit; `alaya seed reject <id>` moves `candidate -> deprecated`; `alaya seed retire <id>` moves any non-retired Seed to terminal `retired`. Each status update is guarded by the expected previous status, so repeated, stale or concurrent adoption/rejection/retirement fails explicitly (`seed: invalid status transition`) and leaves history unchanged. Adoption never changes Seed strength/confidence/maturity or provenance; no MCP tool can adopt a Seed, and `governance.require_seed_approval` cannot bypass explicit review.
+- **Learning chain:** Task A events → Experience proposal/approval → evaluation record → Memory/Knowledge/Seed proposals (Seed proposal metadata may reference the evaluation ID) → candidate Seed → human adoption → Task B in a new session retrieves Memory/Knowledge and projects/activates the active Seed → new Experience and `seed_contribution` evaluation with comparison evidence. Retrieval (`memory search`/`knowledge search`) never records activations; `context build`/`alaya_get_context` records an independent `seed_activations` row, and later evaluations reference that activation without mutating it.
+- **Migration `0005_learning_loop.sql`:** adds `evaluations` (FKs to tasks/experiences/seeds/seed_activations, kind/comparison/conclusion/causal CHECKs, indexes) and rebuilds `proposals`, `cognitive_transitions` and `audit_logs` to permit the `evaluation` type while preserving every row and index; `0001`–`0004` remain immutable.
+- **Limits:** comparison support is declarative/reference-checked (no statistical or causal inference); evaluation records are append-only with no update/supersede workflow; no automatic Seed adoption or score recalculation; proposal creation remains available through MCP/application services (no CLI create command); proposal-creating MCP tools have no idempotency key; each context build appends a new activation row; migration `0005` rebuilds three tables in one transaction. See [`docs/PHASE7_DESIGN.md`](docs/PHASE7_DESIGN.md) for the full schema, state machine and acceptance mapping.
+
 ## Backup and Restore
 
 - `alaya backup create` uses SQLite's `VACUUM INTO`, producing a consistent single-file rollback-journal snapshot even while the database is open, then verifies it read-only (`PRAGMA integrity_check`, `PRAGMA foreign_key_check`, migration status).
@@ -378,7 +397,7 @@ go build ./...
 
 GitHub Actions CI (`.github/workflows/ci.yml`) runs on pushes and pull requests: `gofmt -l .` gate, `go vet ./...`, `go test ./... -count=1`, `go test -race ./... -count=1`, `go build ./...`, and CGO-free cross-compilation for windows/amd64, darwin/arm64, linux/amd64 and linux/arm64.
 
-Tests never touch your real profile: config/CLI tests inject temp home/config directories and every CLI test passes `--home` (or `ALAYA_HOME`) pointing into `t.TempDir()`. SQLite tests run against real database files in temp directories (no mocks), including migration upgrades from `0001` to `0004`, idempotent and concurrent event ingestion across connections, out-of-order/duplicate session lifecycle events, deterministic projection across repeated events and ingestion orders, conflict rollbacks, canonical-JSON idempotency, proposal creation/review transactions (strict payloads, missing provenance rollbacks, concurrent approval, pending-only updates), Seed provenance inspection, Phase 4 retrieval/context/activation behavior (FTS5 and Chinese bigram matching, ranking, metadata/tag/status filters, applicability and activation formulas, projections with provenance/uncertainties, character budgets, independent activation recording, migration `0004` trigger sync and constraints), exclusive no-replace restore (including concurrent restores, unsupported hard-link filesystems, orphan sidecars, concurrent-creation races and failures preserving the existing database and sidecars), replace-mode sidecar cleanup, backup/restore round trips, Phase 5 MCP behavior (tool schemas/annotations, all seven tools over the SDK in-memory transport against real SQLite, batch proposal atomicity, Seed query filtering, and `alaya serve` end-to-end over injected stdin/stdout pipes with SDK client plus uninitialized/pending-migration guards), and Phase 6 hook behavior (Claude Code/Codex fixture normalization, redaction and capture flags, idempotent retries, fail-open/strict error paths, pending-migration guard, and the Skill document). Runtime tests run on Windows; macOS and Linux builds are verified by cross-compilation only (windows/amd64, darwin/arm64, linux/amd64 and linux/arm64 all cross-compile).
+Tests never touch your real profile: config/CLI tests inject temp home/config directories and every CLI test passes `--home` (or `ALAYA_HOME`) pointing into `t.TempDir()`. SQLite tests run against real database files in temp directories (no mocks), including migration upgrades from `0001` to `0005`, idempotent and concurrent event ingestion across connections, out-of-order/duplicate session lifecycle events, deterministic projection across repeated events and ingestion orders, conflict rollbacks, canonical-JSON idempotency, proposal creation/review transactions (strict payloads, missing provenance rollbacks, concurrent approval, pending-only updates), Seed provenance inspection, Phase 4 retrieval/context/activation behavior (FTS5 and Chinese bigram matching, ranking, metadata/tag/status filters, applicability and activation formulas, projections with provenance/uncertainties, character budgets, independent activation recording, migration `0004` trigger sync and constraints), exclusive no-replace restore (including concurrent restores, unsupported hard-link filesystems, orphan sidecars, concurrent-creation races and failures preserving the existing database and sidecars), replace-mode sidecar cleanup, backup/restore round trips, Phase 5 MCP behavior (tool schemas/annotations, all seven tools over the SDK in-memory transport against real SQLite, batch proposal atomicity, Seed query filtering, and `alaya serve` end-to-end over injected stdin/stdout pipes with SDK client plus uninitialized/pending-migration guards), and Phase 6 hook behavior (Claude Code/Codex fixture normalization, redaction and capture flags, idempotent retries, fail-open/strict error paths, pending-migration guard, and the Skill document). Runtime tests run on Windows; macOS and Linux builds are verified by cross-compilation only (windows/amd64, darwin/arm64, linux/amd64 and linux/arm64 all cross-compile). Phase 7 adds domain evaluation validation, migration `0004 -> 0005` row/index/checksum/CHECK/FK upgrade tests, application tests for evaluation proposals/approval/reference rollback, Seed adoption/rejection/retirement governance and concurrent adoption, evaluation/activation independence, MCP `evaluation` proposal handling, CLI review/history commands and guards, and the Task A → Learning → Task B end-to-end acceptance test with measured context differences.
 
 Repository layout:
 
@@ -386,14 +405,15 @@ Repository layout:
 cmd/alaya/                     CLI entry point (signal context, exit handling)
 internal/app/                  composition root and runtime lifecycle
 internal/buildinfo/            version metadata
-internal/cli/                  Cobra commands: lifecycle inspection, cognitive proposal/seed, retrieval/context/activation, serve (MCP stdio), hook (Claude/Codex capture), backup
+internal/cli/                  Cobra commands: lifecycle inspection, cognitive proposal/seed review/adoption, evaluation inspection, retrieval/context/activation, serve (MCP stdio), hook (Claude/Codex capture), backup
 internal/config/               configuration schema, precedence, validation, template
 internal/logging/              slog setup
 internal/domain/{agent,session,task,event}/       pure domain models and lifecycle event protocol
 internal/domain/{experience,memory,knowledge,seed,governance}/  cognitive state models, proposal review and audit records
 internal/domain/{activation,cogcontext}/          activation records and context projection values
+internal/domain/evaluation/                       immutable evaluation records and conservative conclusions
 internal/application/lifecycle/  ingestion, correlation, query services + persistence ports
-internal/application/cognitive/  proposals/review, retrieval, context projection, Seed activations + persistence ports
+internal/application/cognitive/  proposals/review, evaluation records, Seed adoption/reject/retire, retrieval, context projection, Seed activations + persistence ports
 internal/application/backup/     backup/restore services + storage port
 internal/integration/mcp/      MCP server over stdio: seven tools, schemas and structured output
 internal/integration/hooks/    shared hook parsing, redaction, payload and idempotency helpers
@@ -401,7 +421,7 @@ internal/integration/claude/   Claude Code hook payload normalization
 internal/integration/codex/    Codex hook payload normalization
 skills/alaya/SKILL.md          portable Agent Skill (workflow guidance)
 internal/storage/sqlite/       SQLite connection, migrations, metadata, health, lifecycle/cognitive stores, backup engine (VACUUM INTO, staged verified restore, exclusive install)
-migrations/                    embedded versioned SQL migrations (0001_init, 0002_lifecycle_core, 0003_cognitive_state, 0004_cognitive_runtime)
+migrations/                    embedded versioned SQL migrations (0001_init, 0002_lifecycle_core, 0003_cognitive_state, 0004_cognitive_runtime, 0005_learning_loop)
 .github/workflows/ci.yml       formatting, vet, tests, build and cross-compile CI
 docs/                          specification, implementation plan, technical decisions
 ```
@@ -412,3 +432,4 @@ Design documents:
 - [`docs/TECHNICAL_DECISIONS.md`](docs/TECHNICAL_DECISIONS.md) — verified dependency choices, licenses, configuration, storage, lifecycle and backup decisions.
 - [`docs/PHASE5_DESIGN.md`](docs/PHASE5_DESIGN.md) — MCP server tool contracts, go-sdk facts and test matrix.
 - [`docs/PHASE6_DESIGN.md`](docs/PHASE6_DESIGN.md) — Claude Code / Codex hook adapters, redaction and capture policy, Skill and installation notes.
+- [`docs/PHASE7_DESIGN.md`](docs/PHASE7_DESIGN.md) — evaluation records/proposals, Seed adoption workflow, migration `0005`, learning-loop acceptance mapping and limits.

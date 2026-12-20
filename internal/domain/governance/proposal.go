@@ -27,12 +27,16 @@ const (
 	ProposalMemory     ProposalType = "memory"
 	ProposalKnowledge  ProposalType = "knowledge"
 	ProposalSeed       ProposalType = "seed"
+	// ProposalEvaluation would create an evidence-backed Evaluation record
+	// when accepted. Like every proposal it never modifies Seed scores or
+	// statuses and never claims causal contribution.
+	ProposalEvaluation ProposalType = "evaluation"
 )
 
 // Valid reports whether t is a supported proposal type.
 func (t ProposalType) Valid() bool {
 	switch t {
-	case ProposalExperience, ProposalMemory, ProposalKnowledge, ProposalSeed:
+	case ProposalExperience, ProposalMemory, ProposalKnowledge, ProposalSeed, ProposalEvaluation:
 		return true
 	}
 	return false
@@ -95,7 +99,7 @@ func (p CognitiveProposal) Validate() error {
 		problems = append(problems, "id is required")
 	}
 	if !p.ProposalType.Valid() {
-		problems = append(problems, fmt.Sprintf("unsupported proposal_type %q (supported: experience, memory, knowledge, seed)", p.ProposalType))
+		problems = append(problems, fmt.Sprintf("unsupported proposal_type %q (supported: experience, memory, knowledge, seed, evaluation)", p.ProposalType))
 	}
 	if len(p.Payload) == 0 {
 		problems = append(problems, "payload is required")

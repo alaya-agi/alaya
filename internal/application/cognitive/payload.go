@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alaya-agi/alaya/internal/domain/evaluation"
 	"github.com/alaya-agi/alaya/internal/domain/experience"
 	"github.com/alaya-agi/alaya/internal/domain/governance"
 	"github.com/alaya-agi/alaya/internal/domain/knowledge"
@@ -73,6 +74,24 @@ type seedPayload struct {
 	Metadata            map[string]string `json:"metadata"`
 }
 
+type evaluationPayload struct {
+	Kind             string            `json:"kind"`
+	TaskID           string            `json:"task_id"`
+	TaskDescription  string            `json:"task_description"`
+	Context          string            `json:"context"`
+	ExperienceID     string            `json:"experience_id"`
+	SeedID           string            `json:"seed_id"`
+	SeedActivationID string            `json:"seed_activation_id"`
+	ObservedBehavior string            `json:"observed_behavior"`
+	TaskOutcome      string            `json:"task_outcome"`
+	EvidenceRefs     []string          `json:"evidence_refs"`
+	HasComparison    bool              `json:"has_comparison"`
+	Comparison       string            `json:"comparison"`
+	ComparisonTaskID string            `json:"comparison_task_id"`
+	Conclusion       string            `json:"conclusion"`
+	Metadata         map[string]string `json:"metadata"`
+}
+
 // builtEntity is the typed cognitive entity produced from a proposal payload.
 // Exactly one of the entity pointers is set.
 type builtEntity struct {
@@ -83,6 +102,7 @@ type builtEntity struct {
 	memory        *memory.Memory
 	knowledge     *knowledge.Knowledge
 	seed          *seed.Seed
+	evaluation    *evaluation.Record
 }
 
 // buildEntity parses and validates a proposal payload into a new cognitive
@@ -214,6 +234,47 @@ func buildEntity(p governance.CognitiveProposal, id string, now time.Time) (buil
 			return builtEntity{}, err
 		}
 		return builtEntity{entityType: governance.EntitySeed, id: id, initialStatus: string(s.Status), seed: &s}, nil
+
+	case governance.ProposalEvaluation:
+		var pl evaluationPayload
+		if err := decodePayload(p.Payload, &pl); err != nil {
+			return builtEntity{}, fmt.Errorf("invalid evaluation proposal payload: %w", err)
+		}
+		taskID := strings.TrimSpace(pl.TaskID)
+		sourceTaskID := strings.TrimSpace(p.SourceTaskID)
+		if taskID != "" && sourceTaskID != "" && taskID != sourceTaskID {
+			return builtEntity{}, fmt.Errorf("invalid evaluation proposal payload: task_id %q does not match source_task_id %q", taskID, sourceTaskID)
+		}
+		if taskID == "" {
+			taskID = sourceTaskID
+		}
+		// Causal status is deliberately not part of the payload schema: an
+		// evaluation record always carries the conservative not_established
+		// value and can never claim causal contribution.
+		rec := evaluation.Record{
+			ID:               id,
+			Kind:             evaluation.Kind(strings.TrimSpace(pl.Kind)),
+			TaskID:           taskID,
+			TaskDescription:  pl.TaskDescription,
+			Context:          pl.Context,
+			ExperienceID:     pl.ExperienceID,
+			SeedID:           pl.SeedID,
+			SeedActivationID: pl.SeedActivationID,
+			ObservedBehavior: pl.ObservedBehavior,
+			TaskOutcome:      pl.TaskOutcome,
+			EvidenceRefs:     append(append([]string{}, pl.EvidenceRefs...), p.EvidenceRefs...),
+			HasComparison:    pl.HasComparison,
+			Comparison:       pl.Comparison,
+			ComparisonTaskID: pl.ComparisonTaskID,
+			Conclusion:       evaluation.Conclusion(pl.Conclusion),
+			CreatedAt:        now,
+			Metadata:         cloneMetadata(pl.Metadata),
+		}
+		rec.Normalize()
+		if err := rec.Validate(); err != nil {
+			return builtEntity{}, err
+		}
+		return builtEntity{entityType: governance.EntityEvaluation, id: id, initialStatus: entityStatusCreated, evaluation: &rec}, nil
 
 	default:
 		return builtEntity{}, fmt.Errorf("%w: %q", ErrUnsupportedProposalType, p.ProposalType)

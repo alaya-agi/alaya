@@ -1055,3 +1055,117 @@ func TestNewServerRequiresServices(t *testing.T) {
 		t.Fatal("expected error without ingestion service")
 	}
 }
+
+func TestProposeEvaluationTool(t *testing.T) {
+	env := newTestEnv(t)
+	started := env.ingestEvent("agent-mcp", "sess-eval", "", event.EventTaskStarted, `{"title":"Fix parser"}`, time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC))
+	taskID := started.Event.TaskID
+	eventID := started.Event.ID
+	expID := env.approveProposal(governance.ProposalExperience, map[string]any{
+		"task_id":          taskID,
+		"summary":          "Fixed parser quote handling",
+		"outcome":          "parser tests pass",
+		"source_event_ids": []string{eventID},
+		"confidence":       0.8,
+	}, taskID)
+
+	validPayload := map[string]any{
+		"kind":              "experience",
+		"task_id":           taskID,
+		"task_description":  "Fix parser quote handling",
+		"context":           "CI parser failure",
+		"experience_id":     expID,
+		"observed_behavior": "Reproduced the failure before editing",
+		"task_outcome":      "Parser tests pass",
+		"evidence_refs":     []any{"event:" + eventID},
+	}
+	out := proposeLearningOut{}
+	env.callOK(mcpserver.ToolProposeLearning, map[string]any{
+		"task_id":   taskID,
+		"summary":   "evaluate parser outcome",
+		"proposals": []any{map[string]any{"type": "evaluation", "payload": validPayload}},
+	}, &out)
+	if out.TaskID != taskID || out.Count != 1 || out.Status != "pending" || len(out.Proposals) != 1 {
+		t.Fatalf("propose_learning evaluation output = %+v", out)
+	}
+	p := out.Proposals[0]
+	if p.ProposalType != "evaluation" || p.Status != "pending" || p.SourceTaskID != taskID || p.ID == "" {
+		t.Fatalf("evaluation proposal = %+v", p)
+	}
+	// The MCP tool never creates the evaluation record itself.
+	if got := env.count("evaluations"); got != 0 {
+		t.Errorf("evaluations after propose_learning = %d, want 0", got)
+	}
+	if got := env.count("proposals"); got != 2 {
+		t.Errorf("proposals = %d, want 2 (accepted experience + pending evaluation)", got)
+	}
+
+	// Explicit human approval creates the evaluation record.
+	review, err := env.cog.ApproveProposal(env.ctx, p.ID, cognitive.ReviewOptions{Actor: "alice", Note: "reviewed"})
+	if err != nil {
+		t.Fatalf("approve evaluation proposal: %v", err)
+	}
+	if review.EntityType != governance.EntityEvaluation || review.EntityID == "" {
+		t.Fatalf("approval result = %+v", review)
+	}
+	if got := env.count("evaluations"); got != 1 {
+		t.Errorf("evaluations after approval = %d, want 1", got)
+	}
+	rec, err := env.cog.GetEvaluation(env.ctx, review.EntityID)
+	if err != nil {
+		t.Fatalf("GetEvaluation: %v", err)
+	}
+	if rec.Kind != "experience" || rec.CausalStatus != "not_established" || rec.TaskID != taskID || rec.ExperienceID != expID {
+		t.Errorf("evaluation record = %+v", rec)
+	}
+
+	// Invalid evaluation payloads stay explicit errors and create nothing.
+	errorCases := []struct {
+		name    string
+		payload map[string]any
+		want    string
+	}{
+		{"causal claim field rejected", func() map[string]any {
+			m := cloneAnyMap(validPayload)
+			m["causal_status"] = "proven"
+			return m
+		}(), "unknown field"},
+		{"missing evidence", func() map[string]any {
+			m := cloneAnyMap(validPayload)
+			delete(m, "evidence_refs")
+			return m
+		}(), "evidence_refs must contain"},
+		{"comparison conclusion without comparison", func() map[string]any {
+			m := cloneAnyMap(validPayload)
+			m["conclusion"] = "consistent_with_comparison"
+			return m
+		}(), "requires a meaningful comparison"},
+	}
+	for _, tc := range errorCases {
+		errText := env.callErr(mcpserver.ToolProposeLearning, map[string]any{
+			"task_id":   taskID,
+			"proposals": []any{map[string]any{"type": "evaluation", "payload": tc.payload}},
+		})
+		if !strings.Contains(errText, tc.want) {
+			t.Errorf("%s error = %q, want containing %q", tc.name, errText, tc.want)
+		}
+	}
+	if got := env.count("proposals"); got != 2 {
+		t.Errorf("proposals after invalid evaluation payloads = %d, want 2", got)
+	}
+	if got := env.count("evaluations"); got != 1 {
+		t.Errorf("evaluations after invalid evaluation payloads = %d, want 1", got)
+	}
+}
+
+func cloneAnyMap(in map[string]any) map[string]any {
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		if slice, ok := v.([]any); ok {
+			out[k] = append([]any(nil), slice...)
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/alaya-agi/alaya/internal/domain/evaluation"
 	"github.com/alaya-agi/alaya/internal/domain/experience"
 	"github.com/alaya-agi/alaya/internal/domain/governance"
 	"github.com/alaya-agi/alaya/internal/domain/knowledge"
@@ -67,6 +68,14 @@ type ReviewResult struct {
 // SeedDetail bundles a Seed with its transition and audit history.
 type SeedDetail struct {
 	Seed        seed.Seed                        `json:"seed"`
+	Transitions []governance.CognitiveTransition `json:"transitions"`
+	AuditLogs   []governance.AuditLog            `json:"audit_logs"`
+}
+
+// EvaluationDetail bundles an evaluation record with its transition and audit
+// history.
+type EvaluationDetail struct {
+	Evaluation  evaluation.Record                `json:"evaluation"`
 	Transitions []governance.CognitiveTransition `json:"transitions"`
 	AuditLogs   []governance.AuditLog            `json:"audit_logs"`
 }
@@ -327,7 +336,7 @@ func (s *Service) ListProposals(ctx context.Context, filter ProposalFilter) ([]g
 		return nil, fmt.Errorf("unsupported proposal status %q (supported: pending, accepted, rejected, superseded)", filter.Status)
 	}
 	if filter.Type != "" && !filter.Type.Valid() {
-		return nil, fmt.Errorf("unsupported proposal type %q (supported: experience, memory, knowledge, seed)", filter.Type)
+		return nil, fmt.Errorf("unsupported proposal type %q (supported: experience, memory, knowledge, seed, evaluation)", filter.Type)
 	}
 	items, err := s.store.ListProposals(ctx, filter)
 	if err != nil {
@@ -476,6 +485,41 @@ func validateReferences(ctx context.Context, tx Tx, proposalID string, b builtEn
 				return err
 			}
 		}
+	case governance.EntityEvaluation:
+		ev := b.evaluation
+		if err := requireTask(ctx, tx, proposalID, ev.TaskID); err != nil {
+			return err
+		}
+		if ev.ExperienceID != "" {
+			if err := requireExperience(ctx, tx, proposalID, ev.ExperienceID); err != nil {
+				return err
+			}
+		}
+		if ev.SeedID != "" {
+			if err := requireSeed(ctx, tx, proposalID, ev.SeedID); err != nil {
+				return err
+			}
+		}
+		if ev.SeedActivationID != "" {
+			act, err := tx.GetActivation(ctx, ev.SeedActivationID)
+			if err != nil {
+				if errors.Is(err, ErrNotFound) {
+					return fmt.Errorf("%w: proposal %q references missing seed activation %q", ErrNotFound, proposalID, ev.SeedActivationID)
+				}
+				return fmt.Errorf("check seed activation %q for proposal %q: %w", ev.SeedActivationID, proposalID, err)
+			}
+			if act.SeedID != ev.SeedID {
+				return fmt.Errorf("%w: seed activation %q belongs to seed %q, not %q", ErrInvalidReference, ev.SeedActivationID, act.SeedID, ev.SeedID)
+			}
+			if act.TaskID != ev.TaskID {
+				return fmt.Errorf("%w: seed activation %q belongs to task %q, not %q", ErrInvalidReference, ev.SeedActivationID, act.TaskID, ev.TaskID)
+			}
+		}
+		if ev.ComparisonTaskID != "" {
+			if err := requireTask(ctx, tx, proposalID, ev.ComparisonTaskID); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -530,6 +574,8 @@ func createEntity(ctx context.Context, tx Tx, b builtEntity) error {
 		return tx.CreateKnowledge(ctx, *b.knowledge)
 	case governance.EntitySeed:
 		return tx.CreateSeed(ctx, *b.seed)
+	case governance.EntityEvaluation:
+		return tx.CreateEvaluation(ctx, *b.evaluation)
 	default:
 		return fmt.Errorf("%w: %q", ErrUnsupportedProposalType, b.entityType)
 	}

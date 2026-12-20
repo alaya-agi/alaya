@@ -142,7 +142,7 @@ func TestServeCLIGuardsAndHelp(t *testing.T) {
 	requireContains(t, "uninitialized serve", res.err.Error(), "alaya init")
 
 	pendingFS := overlayFS(t, map[string]string{
-		"0005_pending.sql": "CREATE TABLE pending_table (id TEXT PRIMARY KEY);",
+		"0006_pending.sql": "CREATE TABLE pending_table (id TEXT PRIMARY KEY);",
 	})
 	res = runCLI(t, sandbox, nil, pendingFS, "--home", home, "serve")
 	if res.err == nil {

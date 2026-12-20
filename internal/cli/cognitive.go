@@ -77,7 +77,7 @@ func newProposalListCmd(e *env) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&status, "status", "", "filter by status (pending, accepted, rejected, superseded)")
-	cmd.Flags().StringVar(&proposalType, "type", "", "filter by type (experience, memory, knowledge, seed)")
+	cmd.Flags().StringVar(&proposalType, "type", "", "filter by type (experience, memory, knowledge, seed, evaluation)")
 	cmd.Flags().IntVar(&limit, "limit", 50, "maximum number of proposals to show")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output JSON")
 	return cmd
@@ -142,9 +142,9 @@ func newProposalRejectCmd(e *env) *cobra.Command {
 func newSeedCmd(e *env) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "seed",
-		Short: "Inspect Seeds and Seed candidates",
+		Short: "Inspect and review Seeds and Seed candidates",
 	}
-	cmd.AddCommand(newSeedListCmd(e), newSeedInspectCmd(e))
+	cmd.AddCommand(newSeedListCmd(e), newSeedInspectCmd(e), newSeedAdoptCmd(e), newSeedRejectCmd(e), newSeedRetireCmd(e))
 	return cmd
 }
 

@@ -108,7 +108,9 @@ func NewRootCommand(opts Options) *cobra.Command {
 			"(experiences, memories, knowledge, Seeds), proposal review and Seed\n" +
 			"inspection. Phase 4 adds retrieval, context projection and Seed\n" +
 			"activation recording. Phase 5 adds the MCP server over stdio. Phase 6 adds\n" +
-			"Claude Code and Codex lifecycle hook capture (alaya hook) and the Agent Skill.",
+			"Claude Code and Codex lifecycle hook capture (alaya hook) and the Agent Skill.\n" +
+			"Phase 7 adds the cognitive learning loop: evaluation proposals and records,\n" +
+			"governed Seed adoption/rejection/retirement and the Task A -> Task B workflow.",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -132,6 +134,7 @@ func NewRootCommand(opts Options) *cobra.Command {
 		newKnowledgeCmd(e),
 		newContextCmd(e),
 		newActivationCmd(e),
+		newEvaluationCmd(e),
 		newServeCmd(e),
 		newHookCmd(e),
 		newBackupCmd(e),

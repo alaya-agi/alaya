@@ -1,7 +1,8 @@
 // Package cognitive implements the cognitive application services: proposal
 // submission and review (approval or rejection), provenance-checked creation
-// of Experience, Memory, Knowledge and Seed records, read-side inspection of
-// proposals and Seeds, rule-based Memory/Knowledge retrieval, cognitive
+// of Experience, Memory, Knowledge, Seed and Evaluation records, read-side
+// inspection of proposals, Seeds and evaluations, governed Seed adoption,
+// rejection and retirement, rule-based Memory/Knowledge retrieval, cognitive
 // context projection for a task, and persisted Seed activation records.
 //
 // Persistence is accessed through the Store/Tx ports declared here; adapters
@@ -14,6 +15,7 @@ import (
 	"errors"
 
 	"github.com/alaya-agi/alaya/internal/domain/activation"
+	"github.com/alaya-agi/alaya/internal/domain/evaluation"
 	"github.com/alaya-agi/alaya/internal/domain/experience"
 	"github.com/alaya-agi/alaya/internal/domain/governance"
 	"github.com/alaya-agi/alaya/internal/domain/knowledge"
@@ -29,6 +31,10 @@ var (
 	// ErrUnsupportedProposalType is returned when a proposal carries a type
 	// that the cognitive service cannot apply.
 	ErrUnsupportedProposalType = errors.New("cognitive: unsupported proposal type")
+	// ErrInvalidReference is returned when a proposal references an existing
+	// record that does not match the proposal semantics, such as a Seed
+	// activation that belongs to another Seed or task.
+	ErrInvalidReference = errors.New("cognitive: invalid reference")
 )
 
 const (
@@ -56,6 +62,17 @@ type SeedFilter struct {
 	Limit int
 }
 
+// EvaluationFilter narrows evaluation record listings. Every non-empty field
+// is an exact match.
+type EvaluationFilter struct {
+	TaskID           string
+	ExperienceID     string
+	SeedID           string
+	SeedActivationID string
+	Kind             evaluation.Kind
+	Limit            int
+}
+
 // Store is the persistence port required by the cognitive service.
 type Store interface {
 	// Transaction runs fn atomically. Returning an error from fn rolls the
@@ -74,6 +91,9 @@ type Store interface {
 	GetExperience(ctx context.Context, id string) (*experience.Experience, error)
 	GetMemory(ctx context.Context, id string) (*memory.Memory, error)
 	GetKnowledge(ctx context.Context, id string) (*knowledge.Knowledge, error)
+
+	ListEvaluations(ctx context.Context, filter EvaluationFilter) ([]evaluation.Record, error)
+	GetEvaluation(ctx context.Context, id string) (*evaluation.Record, error)
 
 	// FindMemories and FindKnowledge return candidate entities matching the
 	// retrieval filter (IDs, statuses and text units), with provenance
@@ -131,6 +151,16 @@ type Tx interface {
 	CreateMemory(ctx context.Context, m memory.Memory) error
 	CreateKnowledge(ctx context.Context, k knowledge.Knowledge) error
 	CreateSeed(ctx context.Context, s seed.Seed) error
+	CreateEvaluation(ctx context.Context, e evaluation.Record) error
+
+	// Seed lifecycle transitions used by the governed adoption workflow.
+	GetSeed(ctx context.Context, id string) (*seed.Seed, error)
+	UpdateSeedStatus(ctx context.Context, s seed.Seed, expectedFrom seed.Status) error
+
+	// GetActivation loads a recorded Seed activation so Seed contribution
+	// evaluations can verify that the activation belongs to the evaluated
+	// Seed and task.
+	GetActivation(ctx context.Context, id string) (*activation.Activation, error)
 
 	RecordTransition(ctx context.Context, t governance.CognitiveTransition) error
 	RecordAudit(ctx context.Context, a governance.AuditLog) error

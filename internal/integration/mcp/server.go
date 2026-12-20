@@ -145,9 +145,9 @@ func registerTools(server *sdk.Server, h *handlers) {
 
 	sdk.AddTool(server, &sdk.Tool{
 		Name: ToolProposeLearning,
-		Description: "Submit learning proposals (Memory, Knowledge or Seed) derived from a task as pending " +
-			"cognitive proposals in one transaction. The tool never adopts or approves proposals; a human " +
-			"reviews them later.",
+		Description: "Submit learning proposals (Memory, Knowledge, Seed or Evaluation) derived from a " +
+			"task as pending cognitive proposals in one transaction. The tool never adopts or approves " +
+			"proposals and never modifies authoritative cognitive state; a human reviews them later.",
 		Annotations: additive,
 	}, h.proposeLearning)
 }

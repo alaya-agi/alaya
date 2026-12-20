@@ -16,12 +16,13 @@ const (
 	EntityMemory     EntityType = "memory"
 	EntityKnowledge  EntityType = "knowledge"
 	EntitySeed       EntityType = "seed"
+	EntityEvaluation EntityType = "evaluation"
 )
 
 // Valid reports whether e is a known entity type.
 func (e EntityType) Valid() bool {
 	switch e {
-	case EntityProposal, EntityExperience, EntityMemory, EntityKnowledge, EntitySeed:
+	case EntityProposal, EntityExperience, EntityMemory, EntityKnowledge, EntitySeed, EntityEvaluation:
 		return true
 	}
 	return false

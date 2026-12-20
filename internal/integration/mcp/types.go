@@ -92,7 +92,7 @@ type listSeedsInput struct {
 // Payload is optional at the schema level so the handler can report a
 // consistent "payload is required" error for omitted or empty payloads.
 type learningProposalInput struct {
-	Type    string     `json:"type" jsonschema:"proposal type: memory, knowledge or seed"`
+	Type    string     `json:"type" jsonschema:"proposal type: memory, knowledge, seed or evaluation"`
 	Payload jsonObject `json:"payload,omitempty" jsonschema:"proposal payload matching the typed proposal schema"`
 }
 

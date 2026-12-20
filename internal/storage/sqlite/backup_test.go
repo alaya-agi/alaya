@@ -196,7 +196,7 @@ func TestRestoreReplaceWhileTargetOpen(t *testing.T) {
 		}
 		assertNoStagedRestores(t, targetDir)
 		status, err := Status(ctx, openDB, migrations.FS)
-		if err != nil || status.CurrentVersion != 4 {
+		if err != nil || status.CurrentVersion != 5 {
 			t.Errorf("existing handle unusable after failed replace: status = %+v, err = %v", status, err)
 		}
 		return
@@ -208,7 +208,7 @@ func TestRestoreReplaceWhileTargetOpen(t *testing.T) {
 	if err != nil {
 		t.Fatalf("verify target after open replace: %v", err)
 	}
-	if info.SchemaVersion != 4 || info.LatestVersion != 4 || info.PendingMigrations != 0 {
+	if info.SchemaVersion != 5 || info.LatestVersion != 5 || info.PendingMigrations != 0 {
 		t.Errorf("installed target after open replace = %+v", info)
 	}
 	assertNoStagedRestores(t, targetDir)
@@ -357,7 +357,7 @@ func TestRestoreFileReplaceInstallsAndRemovesStaleSidecars(t *testing.T) {
 	if err != nil {
 		t.Fatalf("verify replaced target: %v", err)
 	}
-	if info.SchemaVersion != 4 || info.LatestVersion != 4 || info.PendingMigrations != 0 {
+	if info.SchemaVersion != 5 || info.LatestVersion != 5 || info.PendingMigrations != 0 {
 		t.Errorf("replaced target info = %+v", info)
 	}
 	assertNoStagedRestores(t, targetDir)

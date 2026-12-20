@@ -40,9 +40,10 @@ const (
 
 // supportedLearningTypes maps alaya_propose_learning types to proposal types.
 var supportedLearningTypes = map[string]governance.ProposalType{
-	"memory":    governance.ProposalMemory,
-	"knowledge": governance.ProposalKnowledge,
-	"seed":      governance.ProposalSeed,
+	"memory":     governance.ProposalMemory,
+	"knowledge":  governance.ProposalKnowledge,
+	"seed":       governance.ProposalSeed,
+	"evaluation": governance.ProposalEvaluation,
 }
 
 type handlers struct {
@@ -240,7 +241,7 @@ func (h *handlers) proposeLearning(ctx context.Context, _ *sdk.CallToolRequest, 
 		kind := strings.ToLower(strings.TrimSpace(item.Type))
 		proposalType, ok := supportedLearningTypes[kind]
 		if !ok {
-			return nil, proposeLearningOutput{}, fmt.Errorf("proposals[%d]: unsupported proposal type %q (supported: memory, knowledge, seed)", i, item.Type)
+			return nil, proposeLearningOutput{}, fmt.Errorf("proposals[%d]: unsupported proposal type %q (supported: memory, knowledge, seed, evaluation)", i, item.Type)
 		}
 		if len(item.Payload) == 0 {
 			return nil, proposeLearningOutput{}, fmt.Errorf("proposals[%d].payload is required", i)

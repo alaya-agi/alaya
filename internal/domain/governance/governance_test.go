@@ -28,7 +28,7 @@ func TestCognitiveProposalValidate(t *testing.T) {
 	if err := validProposal().Validate(); err != nil {
 		t.Fatalf("valid proposal rejected: %v", err)
 	}
-	for _, typ := range []governance.ProposalType{governance.ProposalExperience, governance.ProposalMemory, governance.ProposalKnowledge, governance.ProposalSeed} {
+	for _, typ := range []governance.ProposalType{governance.ProposalExperience, governance.ProposalMemory, governance.ProposalKnowledge, governance.ProposalSeed, governance.ProposalEvaluation} {
 		if !typ.Valid() {
 			t.Errorf("proposal type %q should be valid", typ)
 		}
@@ -184,5 +184,35 @@ func TestTransitionAndAuditValidation(t *testing.T) {
 	badAu := governance.AuditLog{ID: "au-1", EntityType: "other", CreatedAt: at}
 	if err := badAu.Validate(); err == nil || !strings.Contains(err.Error(), "unsupported entity_type") || !strings.Contains(err.Error(), "entity_id is required") || !strings.Contains(err.Error(), "action is required") {
 		t.Errorf("bad audit error = %v", err)
+	}
+
+	// Evaluation records are a governed entity type and can be referenced by
+	// transition and audit records.
+	if !governance.EntityEvaluation.Valid() {
+		t.Error("evaluation entity type should be valid")
+	}
+	evTr := governance.CognitiveTransition{
+		ID: "tr-eval", EntityType: governance.EntityEvaluation, EntityID: "eval-1",
+		ToStatus: "created", CreatedAt: at,
+	}
+	evTr.Normalize()
+	if err := evTr.Validate(); err != nil {
+		t.Errorf("evaluation transition rejected: %v", err)
+	}
+	evAu := governance.AuditLog{
+		ID: "au-eval", EntityType: governance.EntityEvaluation, EntityID: "eval-1",
+		Action: "evaluation.created", CreatedAt: at,
+	}
+	evAu.Normalize()
+	if err := evAu.Validate(); err != nil {
+		t.Errorf("evaluation audit rejected: %v", err)
+	}
+	if err := (validProposal()).Validate(); err != nil {
+		t.Errorf("baseline proposal invalid: %v", err)
+	}
+	evalProposal := validProposal()
+	evalProposal.ProposalType = governance.ProposalEvaluation
+	if err := evalProposal.Validate(); err != nil {
+		t.Errorf("evaluation proposal rejected: %v", err)
 	}
 }

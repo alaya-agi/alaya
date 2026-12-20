@@ -386,7 +386,7 @@ func TestHookCLIFailOpenAndStrict(t *testing.T) {
 
 	// Pending migration: fail open unless strict.
 	pendingFS := overlayFS(t, map[string]string{
-		"0005_pending.sql": "CREATE TABLE pending_table (id TEXT PRIMARY KEY);",
+		"0006_pending.sql": "CREATE TABLE pending_table (id TEXT PRIMARY KEY);",
 	})
 	pendingRes := runCLIWithInput(t, sandbox, pendingFS, validInput, "--home", home, "hook", "claude")
 	if pendingRes.err != nil || pendingRes.stdout != "" || !strings.Contains(pendingRes.stderr, "pending migration") {

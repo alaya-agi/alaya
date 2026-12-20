@@ -1,8 +1,8 @@
 # ALAYA — Implementation Plan
 
 **Source of truth:** [mvp-design.md](mvp-design.md) (Technical Architecture & Implementation Specification v0.1)
-**Status:** Phase 1 (Project Foundation) — **Done**. Phase 2 (Core Domain & Lifecycle Event Protocol) — **Done**, including the Phase 1 review amendments and the Phase 2 acceptance/reliability fixes (deterministic out-of-order session lifecycle projection, exclusive no-replace restore installation, canonical JSON idempotency) verified. Phase 3 (Cognitive State) — **Done** (see §11). Phase 4 (Cognitive Runtime) — **Done** (see §12, including the concurrent-init readonly-connection reliability fix). Phase 5 (MCP Server) — **Done** (see §13). Phase 6 (Agent Integrations) — **Done** (see §14). **Next milestone:** Phase 7 — Cognitive Learning Loop (not started).
-**Last updated:** 2026-12-20
+**Status:** Phase 1 (Project Foundation) — **Done**. Phase 2 (Core Domain & Lifecycle Event Protocol) — **Done**, including the Phase 1 review amendments and the Phase 2 acceptance/reliability fixes (deterministic out-of-order session lifecycle projection, exclusive no-replace restore installation, canonical JSON idempotency) verified. Phase 3 (Cognitive State) — **Done** (see §11). Phase 4 (Cognitive Runtime) — **Done** (see §12, including the concurrent-init readonly-connection reliability fix). Phase 5 (MCP Server) — **Done** (see §13). Phase 6 (Agent Integrations) — **Done** (see §14). Phase 7 (Cognitive Learning Loop) — **Done** (see §15). **Next milestone:** post-MVP work (no phase committed yet).
+**Last updated:** 2026-12-21
 
 ## 1. Specification Analysis
 
@@ -73,7 +73,7 @@ Full rationale, licenses and rejected alternatives: [TECHNICAL_DECISIONS.md](TEC
 
 ## 2. Package Structure
 
-Actual tree after Phase 6:
+Actual tree after Phase 7:
 
 ```text
 alaya/
@@ -85,9 +85,9 @@ alaya/
 │   ├── buildinfo/               version/commit/date (ldflags + VCS build info)
 │   ├── cli/                     Cobra commands: version, init, status, doctor, config show,
 │   │                            agent/session/task/event list, proposal list/approve/reject,
-│   │                            seed list/inspect, memory/knowledge search, context build,
-│   │                            activation list, serve (MCP stdio), hook claude/codex,
-│   │                            backup create/restore
+│   │                            seed list/inspect/adopt/reject/retire, memory/knowledge search,
+│   │                            context build, activation list, evaluation list/inspect,
+│   │                            serve (MCP stdio), hook claude/codex, backup create/restore
 │   ├── config/                  config schema, precedence, path resolution, validation, template, CreateNew
 │   ├── logging/                 slog logger factory (text/json, level)
 │   ├── domain/
@@ -99,12 +99,14 @@ alaya/
 │   │   ├── memory/              Memory entity, episodic/semantic/procedural (stdlib only)
 │   │   ├── knowledge/           Knowledge entity, candidate/supported/validated/rejected/deprecated (stdlib only)
 │   │   ├── seed/                Seed entity, strength/confidence/maturity, guarded lifecycle transitions (stdlib only)
-│   │   ├── governance/          CognitiveProposal, CognitiveTransition, AuditLog, review rules (stdlib only)
+│   │   ├── governance/          CognitiveProposal (incl. evaluation), CognitiveTransition, AuditLog, review rules (stdlib only)
 │   │   ├── activation/          Persisted Seed activation record (stdlib only)
+│   │   ├── evaluation/          Immutable evaluation records + conservative conclusions (stdlib only)
 │   │   └── cogcontext/          CognitiveContext projection, references, SeedActivation (stdlib only)
 │   ├── application/
 │   │   ├── lifecycle/           ports.go, ingestion.go, correlation.go, query.go
 │   │   ├── cognitive/           ports.go, payload.go, service.go (proposals/review/Seed inspection),
+│   │   │                        learning.go (evaluation records, Seed adopt/reject/retire),
 │   │   │                        retrieval.go (search, ranking, queryUnits), context.go (projection, activations)
 │   │   └── backup/              backup.go: Store port + Service (Create/Restore)
 │   ├── integration/
@@ -114,7 +116,8 @@ alaya/
 │   │   ├── claude/              Claude Code hook payload normalization
 │   │   └── codex/               Codex hook payload normalization
 │   └── storage/
-│       └── sqlite/              connection/DSN, migrations, lifecycle_store.go, cognitive_store.go,
+│       └── sqlite/              connection/DSN, migrations, lifecycle_store.go,
+│                                cognitive_store.go (proposals, evaluations, Seed status guards),
 │                                backup.go (VACUUM INTO, staged verified restore, exclusive install)
 ├── skills/
 │   └── alaya/SKILL.md           portable Agent Skill (workflow guidance)
@@ -124,7 +127,8 @@ alaya/
 │   ├── 0002_lifecycle_core.sql  agents, sessions, tasks, events + indexes (immutable)
 │   ├── 0003_cognitive_state.sql experiences, memories, knowledge, seeds, proposals, transitions,
 │   │                            audit_logs + provenance join tables and indexes (immutable)
-│   └── 0004_cognitive_runtime.sql seed_activations + FTS5 trigram tables/triggers/backfill
+│   ├── 0004_cognitive_runtime.sql seed_activations + FTS5 trigram tables/triggers/backfill
+│   └── 0005_learning_loop.sql  evaluations + proposal/transition/audit CHECK rebuild (evaluation type)
 ├── .github/workflows/ci.yml     gofmt, vet, test, race, build, cross-compile
 ├── docs/
 │   ├── mvp-design.md            specification
@@ -133,7 +137,8 @@ alaya/
 │   ├── PHASE3_DESIGN.md         Phase 3 schema, workflow and test matrix
 │   ├── PHASE4_DESIGN.md         Phase 4 retrieval, context projection and activation design
 │   ├── PHASE5_DESIGN.md         Phase 5 MCP tool contracts, go-sdk facts and test matrix
-│   └── PHASE6_DESIGN.md         Phase 6 hook adapters, redaction/capture policy, Skill and installation
+│   ├── PHASE6_DESIGN.md         Phase 6 hook adapters, redaction/capture policy, Skill and installation
+│   └── PHASE7_DESIGN.md         Phase 7 evaluation records, Seed adoption, migration 0005 and Task A→B matrix
 ├── go.mod
 ├── go.sum
 └── README.md
@@ -186,6 +191,7 @@ CLI ─────────────────────────�
 - Phase 4 dependency flow: retrieval, context projection and activations stay in `application/cognitive` (`retrieval.go`, `context.go`) and `sqlite.CognitiveStore` (`FindMemories`/`FindKnowledge`/`RecordActivation`/`ListActivations`); domain types `activation` and `cogcontext` are standard-library only. FTS5 trigram tables are storage-internal derived data; application scoring and projection rules stay provider-independent and shared by CLI and MCP tools.
 - Phase 5 dependency flow: `cli.serve ─► app.Runtime ─► application/{cognitive,lifecycle}` and `cli.serve ─► integration/mcp ─► application/{cognitive,lifecycle} + domain`. `internal/integration/mcp` imports the go-sdk and application services but never `storage/sqlite`, `cli` or `app`. `cognitive.Service.CreateProposals` and `SeedFilter.Query`/`Units` are the only application additions; CLI and MCP share them.
 - Phase 6 dependency flow: `cli.hook ─► app.Runtime ─► application/lifecycle` and `cli.hook ─► integration/{claude,codex} ─► integration/hooks ─► domain/event`. Adapters are pure normalizers (no SQLite, CLI, config or logging imports); the hook CLI loads config, enforces capture flags/redaction inputs, opens the existing runtime with the standard guards and calls the shared `EventIngestionService`. No schema migration or application-service change was needed.
+- Phase 7 dependency flow: `cli.{learning,cognitive} ─► app.Runtime ─► application/cognitive ─► domain/{evaluation,seed,governance}` and `application/cognitive` declares the extended `Store`/`Tx` ports implemented by `storage/sqlite.CognitiveStore`. Evaluation proposals flow through the same `CreateProposal`/`ApproveProposal` governance path as earlier entities; `internal/integration/mcp` only adds the `evaluation` type to `alaya_propose_learning` (still pending-only, seven tools). Seed adoption/rejection/retirement stays CLI/application-only; no MCP adoption tool exists.
 
 ## 4. SQLite Strategy
 
@@ -200,7 +206,7 @@ CLI ─────────────────────────�
   - Released migrations are immutable: checksum mismatch is a hard error. A database newer than the binary is rejected with an upgrade hint.
   - No down migrations in Phase 1: recovery is fix-forward with a new migration or restore from backup. A multi-statement file is executed in one transaction.
 - **Schema conventions:** UUIDv4 `TEXT` primary keys (explicit provider task IDs are stored verbatim); UTC `TEXT` timestamps. Lifecycle timestamps use a fixed-width layout (`2006-01-02T15:04:05.000000000Z`) so SQLite string ordering matches chronological ordering; `alaya_meta`/migration timestamps keep `RFC3339Nano`. Relational columns for core fields; JSON in `TEXT` columns for payloads/raw events/metadata. **Phase 2 revision:** foreign keys are enforced for `events.agent_id/session_id/task_id`, `sessions.agent_id` and `tasks.agent_id/session_id` (nullable where partial lifecycle info has no session/task) because `EventIngestionService` materializes the agent, session and task in the same transaction before inserting the event.
-- **Migration roadmap:** `0001_init.sql` → `alaya_meta` (unchanged, checksum-verified). `0002_lifecycle_core.sql` → `agents`, `sessions`, `tasks`, `events` with CHECK constraints on status/reliability, `events.idempotency_key UNIQUE`, and indexes (immutable). `0003_cognitive_state.sql` → `experiences`, `memories`, `knowledge`, `seeds`, `proposals`, `cognitive_transitions`, `audit_logs` plus relational provenance join tables with FK/positions, CHECK constraints on all statuses and `[0,1]` scores, and lookup indexes. Phase 4 (`0004_cognitive_runtime.sql`) adds `seed_activations` plus FTS5 trigram tables/triggers/backfill for `memories` and `knowledge`; `beliefs` remains deferred until a concrete workflow needs it. FTS5 indexes are treated as rebuildable derived data.
+- **Migration roadmap:** `0001_init.sql` → `alaya_meta` (unchanged, checksum-verified). `0002_lifecycle_core.sql` → `agents`, `sessions`, `tasks`, `events` with CHECK constraints on status/reliability, `events.idempotency_key UNIQUE`, and indexes (immutable). `0003_cognitive_state.sql` → `experiences`, `memories`, `knowledge`, `seeds`, `proposals`, `cognitive_transitions`, `audit_logs` plus relational provenance join tables with FK/positions, CHECK constraints on all statuses and `[0,1]` scores, and lookup indexes. Phase 4 (`0004_cognitive_runtime.sql`) adds `seed_activations` plus FTS5 trigram tables/triggers/backfill for `memories` and `knowledge`; `beliefs` remains deferred until a concrete workflow needs it. FTS5 indexes are treated as rebuildable derived data. Phase 7 (`0005_learning_loop.sql`) adds `evaluations` (FKs to tasks/experiences/seeds/seed_activations, CHECK constraints on kind/comparison/conclusion and fixed `causal_status = 'not_established'`, indexes) and rebuilds `proposals`, `cognitive_transitions` and `audit_logs` in place to extend their CHECK constraints with `evaluation` while preserving every row and recreating indexes.
 - **Backup/recovery:** implemented in Phase 2 (see §10 and TECHNICAL_DECISIONS D20). `alaya backup create` writes a `VACUUM INTO` snapshot into `<data directory>/backups/` and verifies it read-only (integrity, foreign keys, migration status). `alaya backup restore <file>` validates the source read-only, refuses silent overwrite (`--replace` required when the target exists), copies the backup to a staged file next to the target, applies pending migrations there, folds WAL back to a single-file delete-journal database, and verifies the staged copy. Installation is a single atomic operation: with `--replace` and an existing target, `os.Rename` replaces the file; otherwise (no `--replace`, or target absent at start) an atomic exclusive `os.Link` fails with `backup.ErrTargetExists` if the target already exists. There is no `Stat`+`Rename` fallback, and if the filesystem cannot create hard links restore fails explicitly with `backup.ErrExclusiveInstallUnsupported`. Replace and no-replace installation are separate branches; stale target `-wal`/`-shm`/`-journal` sidecars are removed only after successful installation, and failures before installation (including failed no-replace installs) leave existing target files and sidecars untouched. Restoring to a missing target next to orphaned sidecars is refused. The restored database is verified again before success is reported. Restore is a maintenance operation: stop every ALAYA process (and any other process) that has the target open; restore does not coordinate with them (on Windows replace fails with access denied while the old database remains intact; on Unix rename may succeed while the old process keeps the old file and may write stale sidecars).
 
 ## 5. MCP Integration Strategy
@@ -221,7 +227,7 @@ CLI ─────────────────────────�
 | **4 — Cognitive Runtime** | Retrieval (exact id/tag, FTS5, metadata filters, applicability filters), relevance ranking, context projection, limits, Seed activation recording | Relevant context retrieved with provenance; irrelevant records excluded; activation recorded independently from Memory retrieval; context limits enforced | **Done** (verified 2026-12-20) |
 | **5 — MCP Server** | go-sdk stdio server, seven tools, structured inputs/outputs, error handling, integration tests | External MCP client retrieves context, submits events/experiences/proposals, searches memory/knowledge/seeds | **Done** (verified 2026-12-20) |
 | **6 — Agent Integrations** | Claude Code adapter, Codex adapter, Agent Skill, supported hooks, installation docs | Both agents connect, retrieve context and submit events with distinct payloads normalized to the protocol; limitations documented | **Done** (verified 2026-12-20) |
-| **7 — Cognitive Learning Loop** | Experience evaluation, memory/knowledge/seed proposals, adoption, activation, contribution/evaluation records, Task A → Task B E2E test | Task A → learning → Task B works; transitions traceable; governance enforced; observable difference between context conditions with conservative causal claims | Planned |
+| **7 — Cognitive Learning Loop** | Evaluation records/proposals, Seed adoption/rejection/retirement workflow, memory/knowledge/seed proposal chain reuse, conservative contribution evaluation, Task A → Task B E2E test | Task A → learning → Task B works; transitions traceable; governance enforced; observable difference between context conditions with conservative causal claims | **Done** (verified 2026-12-21) |
 
 Every phase must leave the repository buildable and testable.
 
@@ -235,6 +241,7 @@ Every phase must leave the repository buildable and testable.
 - **Phase 5 MCP tests:** SDK-client integration tests over `NewInMemoryTransports` against real SQLite (`internal/integration/mcp`): tool list/schema/annotation checks, all seven tools including validation and not-found errors, pending-proposal isolation, batch atomicity via `CreateProposals`, Seed query/status filters; plus `alaya serve` end-to-end over injected stdin/stdout pipes (SDK client `ListTools` + tool call, clean shutdown on disconnect, stdout protocol-only), uninitialized/pending-migration guards and help output. Application tests for `SeedFilter.Query` (AND units across five searchable fields, Chinese bigrams, limit after filtering) and `CreateProposals` atomic rollback.
 - **CLI integration tests:** build the real command tree with injected writers, environment lookup and home/config hooks; every test runs in a `t.TempDir()` sandbox with `--home` or `ALAYA_HOME` so the real user profile is never touched. Covers full init → status → doctor → config show lifecycle, repeated init preserving config, concurrent init creating config exactly once, invalid config errors, env/flag precedence, pending-migration detection, cancelled context; Phase 2 adds `agent/session/task/event list` (filters, JSON, empty results, uninitialized/pending-schema errors) and `backup create` / `backup restore` (no-replace refusal, replace, fresh location, invalid backup); Phase 3 adds `proposal list/approve/reject` and `seed list/inspect`.
 - **Phase 5–7 additions:** MCP tool tests via the official SDK client over an in-memory/stdio transport; adapter fixture tests for provider payload normalization (Phase 6: `internal/integration/{claude,codex,hooks}` plus `alaya hook` CLI flows with injected stdin); end-to-end Task A → learning → Task B acceptance test using a temp data dir; architecture test asserting `internal/domain` imports only allowed packages.
+- **Phase 7 learning-loop tests:** domain evaluation normalization/conservative defaults/validation matrix (`internal/domain/evaluation`), governance evaluation proposal/entity types; migration upgrade `0004 -> 0005` preserving rows/indexes/checksums and enforcing new CHECK/FK constraints; application integration for evaluation proposal approval/transition/audit/listing/filtering/rollback, strict payloads (including rejection of `causal_status`), Seed adopt/reject/retire boundaries and concurrent adoption, activation/Seed ownership guards on seed contribution evaluations, and evaluation-vs-activation/Seed immutability; MCP `alaya_propose_learning` evaluation pending-only handling; CLI text/JSON review/history commands, guards, and the Task A → Learning → Task B end-to-end acceptance test measuring the pre/post-adoption context difference.
 - **Per-phase gate:** `go fmt ./...`, `go vet ./...`, `go test ./...`, `go build ./...` all clean.
 
 ## 8. Key Technical Risks and Mitigations
@@ -244,7 +251,7 @@ Every phase must leave the repository buildable and testable.
 3. **Schema evolution under immutable migrations.** SQLite has limited `ALTER`; changes require new migration files (table-rebuild pattern) and checksums forbid editing released files. Mitigation: backup/restore before data matters; test every migration upward from each previous version.
 4. **Multi-process SQLite contention.** CLI + one MCP process per agent share one file. Mitigation: WAL, configurable busy timeout, immediate transactions, single connection per process. Only if real contention appears, reconsider architecture with evidence (no premature daemon).
 5. **Pure-Go SQLite trade-offs.** Larger binary / different performance profile than CGO builds. Accepted for portability and no C toolchain; revisit with measurements when FTS data grows.
-6. **Causal overclaiming.** Task success after activation does not prove contribution. Mitigation: record activation separately from contribution, store evidence and whether a comparison exists, keep wording conservative.
+6. **Causal overclaiming.** Task success after activation does not prove contribution. Mitigation: record activation separately from contribution, store evidence and whether a comparison exists, keep wording conservative; Phase 7 evaluation records fix `causal_status` to `not_established`, require a comparison for comparison-based conclusions, reject `causal_status` in proposal payloads, and never mutate Seed scores or activation rows. Comparisons are declarative and reference-checked (no statistical/causal inference).
 7. **Privacy.** Local-only storage, no auto-upload, capture flags, no secret capture defaults, adapters must redact before persisting payloads; logs/status never print payload contents.
 8. **Default directory collisions on Unix.** `~/.alaya` is the spec default; on this workstation a pre-existing `~/.alaya` belongs to an unrelated application (Windows default `%AppData%\alaya` avoids it). Documented; `--home`/`ALAYA_HOME` relocate everything.
 9. **Backup/restore operational constraints.** Implemented in Phase 2 with verification, staged migrations and exclusive installation (see §4, D20). No-replace restores use a single atomic `os.Link` with no `Rename` fallback, so a concurrent target creation cannot be overwritten; failed no-replace installs leave target files and sidecars untouched; filesystems without hard links fail explicitly (`ErrExclusiveInstallUnsupported`) and require `--replace` or another target path. Remaining limits: restore is not coordinated with other running ALAYA processes holding the database open — stop all ALAYA processes before restoring (Windows refuses replace with access denied and preserves the old database; Unix rename may succeed while the old process keeps the old file and may write stale sidecars); there is no point-in-time WAL archiving or automatic retention/rotation yet; backups are local files on the same disk.
@@ -318,7 +325,7 @@ Delivered (2026-12-20):
 
 Verification run on 2026-12-20 (Windows/amd64, Go 1.27.3): `go vet ./...`, `go build ./...`, `go test ./... -count=1` pass (164 top-level tests across 19 packages with tests; 22 packages total, 3 without test files); CGO-free cross-compilation passes for windows/amd64, darwin/arm64, linux/amd64 and linux/arm64; the concurrent `init` CLI test passed 15/15 repeated runs after the reliability fix. Local caveats: CRLF checkout makes local `gofmt -l .` flag files (repository blobs are LF); `go test -race` could not start locally because CGO is disabled and no C compiler is present (CI includes it). Runtime verification remains Windows-only; macOS/Linux are cross-compiled only.
 
-Known Phase 4 limits (Phase 4 snapshot; Phase 5 delivered the MCP server — see §13): MCP tools (`alaya_get_context`, `alaya_search_memory`, `alaya_search_knowledge`, `alaya_list_seeds`) were delivered in Phase 5; `constraints` stays empty until an authoritative constraint source exists; FTS5 trigram indexing is used for 3+ rune units while 1–2 rune units use `LIKE` (linear fallback); no stemming/stopword suppression or vector retrieval; every `BuildContext` appends activation rows (no deduplication); Seed adoption workflow, contribution/evaluation records, beliefs and the Task A → Task B learning loop remain in later phases.
+Known Phase 4 limits (Phase 4 snapshot; Phase 5 delivered the MCP server — see §13): MCP tools (`alaya_get_context`, `alaya_search_memory`, `alaya_search_knowledge`, `alaya_list_seeds`) were delivered in Phase 5; `constraints` stays empty until an authoritative constraint source exists; FTS5 trigram indexing is used for 3+ rune units while 1–2 rune units use `LIKE` (linear fallback); no stemming/stopword suppression or vector retrieval; every `BuildContext` appends activation rows (no deduplication); the Seed adoption workflow, evaluation records and Task A → Task B learning loop were delivered in Phase 7 (§15); `beliefs` remains deferred.
 
 ## 13. Phase 5 Scope and Verification
 
@@ -333,7 +340,7 @@ Delivered (2026-12-20):
 
 Verification run on 2026-12-20 (Windows/amd64, Go 1.27.3): `go vet ./...`, `go build ./...`, `go test ./... -count=1` pass (179 top-level tests; 20 packages with tests of 23); CGO-free cross-compilation passes for windows/amd64, darwin/arm64, linux/amd64 and linux/arm64. Local caveats: CRLF checkout makes local `gofmt -l .` flag files (repository blobs are LF); `go test -race` could not start locally because CGO is disabled and no C compiler is present (CI includes it). Runtime verification remains Windows-only.
 
-Known Phase 5 limits (Phase 5 snapshot; Phase 6 delivered the adapters, hooks and Agent Skill — see §14): Claude Code / Codex adapters and hooks were delivered in Phase 6; stdio transport only (no HTTP/SSE, daemon mode or authentication); no MCP resources/prompts/sampling; no approval/rejection tool over MCP (review stays in the CLI); events submitted through the generic tool carry source `mcp`; unlike `alaya_submit_event`, proposal-creating tools have no idempotency key; Seed adoption workflow, contribution/evaluation records and the Task A → Task B learning loop remain in Phase 7.
+Known Phase 5 limits (Phase 5 snapshot; Phase 6 delivered the adapters, hooks and Agent Skill — see §14; Phase 7 delivered the learning loop — see §15): Claude Code / Codex adapters and hooks were delivered in Phase 6; stdio transport only (no HTTP/SSE, daemon mode or authentication); no MCP resources/prompts/sampling; no approval/rejection or Seed adoption tool over MCP (review/adoption stays in the CLI); events submitted through the generic tool carry source `mcp`; unlike `alaya_submit_event`, proposal-creating tools have no idempotency key; the Seed adoption workflow, evaluation records and Task A → Task B learning loop were delivered in Phase 7.
 
 ## 14. Phase 6 Scope and Verification
 
@@ -350,5 +357,24 @@ Delivered (2026-12-20):
 
 Verification run on 2026-12-20 (Windows/amd64, Go 1.27.3): `go vet ./...`, `go build ./...`, `go test ./... -count=1` pass (204 top-level tests; 23 packages with tests of 26); CGO-free cross-compilation passes for windows/amd64, darwin/arm64, linux/amd64 and linux/arm64. Local caveats: CRLF checkout makes local `gofmt -l .` flag files (repository blobs are LF); `go test -race` could not start locally because CGO is disabled and no C compiler is present (CI includes it). Runtime verification remains Windows-only.
 
-Known Phase 6 limits: no automatic installer writes agent configuration; adapters are fixture-tested only (real Claude Code/Codex hooks are not run in CI); Codex requires hook trust review and may have hooks disabled by policy; provider schema changes may require mapping updates (unknown events are preserved, unknown fields in mapped events survive only in `raw_event` when raw capture is enabled); redaction covers common credential keys and token patterns only; events without provider-stable ids are not deduplicated; ALAYA task boundaries are inferred from prompt/Stop events and session correlation; Phase 7 (experience evaluation, adoption workflow, contribution/evaluation records, learning loop) remains out of scope.
+Known Phase 6 limits: no automatic installer writes agent configuration; adapters are fixture-tested only (real Claude Code/Codex hooks are not run in CI); Codex requires hook trust review and may have hooks disabled by policy; provider schema changes may require mapping updates (unknown events are preserved, unknown fields in mapped events survive only in `raw_event` when raw capture is enabled); redaction covers common credential keys and token patterns only; events without provider-stable ids are not deduplicated; ALAYA task boundaries are inferred from prompt/Stop events and session correlation; experience evaluation, Seed adoption and evaluation records were delivered in Phase 7 (§15).
+
+## 15. Phase 7 Scope and Verification
+
+Delivered (2026-12-21):
+
+- **Design blueprint:** `docs/PHASE7_DESIGN.md` defines evaluation record semantics, the evaluation proposal payload/reference rules, the Seed adoption/rejection/retirement state machine, migration `0005`, CLI/MCP contracts, the test matrix and the Task A → Task B acceptance mapping.
+- **Domain (`internal/domain/evaluation`, stdlib only):** immutable `evaluation.Record` with `kind` (`experience`, `seed_contribution`), task/context snapshots, optional Experience/Seed/activation links, required `evidence_refs` and `task_outcome`, `has_comparison`/`comparison`/`comparison_task_id`, conservative `conclusion` (`inconclusive`, `not_attributed`, `consistent_with_comparison`, `inconsistent_with_comparison`) and fixed `causal_status` (`not_established`). Comparison-based conclusions require a comparison; `causal_status` is never settable by proposal payloads; normalization defaults to conservative values and copies metadata.
+- **Governance extension (`internal/domain/governance`):** `ProposalEvaluation` and `EntityEvaluation` added to valid proposal/entity types, enabling the existing proposal review workflow to create evaluation records.
+- **Migration `0005_learning_loop.sql`:** adds the `evaluations` table (FKs to tasks/experiences/seeds/seed_activations with `ON DELETE RESTRICT`, CHECK constraints for kind-specific links, comparison consistency, conclusion enum and `causal_status = 'not_established'`, lookup indexes) and rebuilds `proposals`, `cognitive_transitions` and `audit_logs` in place to extend their CHECK constraints with `evaluation`, preserving every row and recreating their indexes. `0001`–`0004` remain immutable.
+- **Application (`internal/application/cognitive`):** `evaluation` payload builder + strict decoding, approval-time reference validation (task, Experience, Seed, activation belongs to Seed and task, comparison task exists), `ListEvaluations`/`GetEvaluation`/`InspectEvaluation`; Seed workflow `AdoptSeed` (`candidate -> validated -> active` in one transaction), `RejectSeed` (`candidate -> deprecated`), `RetireSeed` (non-retired -> terminal `retired`) with guarded status updates, transitions and audit logs; new ports `ListEvaluations`/`GetEvaluation`/`CreateEvaluation`/`GetSeed`/`UpdateSeedStatus`/`GetActivation`; sentinel `ErrInvalidReference`.
+- **Storage (`internal/storage/sqlite.CognitiveStore`):** evaluation insert/list/get scans (nullable columns handled), Seed status update guarded by expected previous status, activation lookup inside transactions, and store errors mapped to `cognitive.ErrNotFound`/`seed.ErrInvalidTransition`.
+- **CLI (`internal/cli`):** `seed adopt|reject|retire <id> [--actor] [--note] [--json]` and `evaluation list|inspect`; `proposal list --type` accepts `evaluation`; all use the standard uninitialized/pending-migration guards.
+- **MCP (`internal/integration/mcp`):** `alaya_propose_learning` accepts `type: "evaluation"` and stores pending evaluation proposals atomically; still seven tools, no approval/adoption tool, and no authoritative state change before CLI review.
+- **Skill:** `skills/alaya/SKILL.md` documents evaluation proposals, comparison/causal conservatism, pending proposals and human-only Seed adoption.
+- **Tests:** 13 new top-level tests — 5 domain evaluation unit tests, 1 migration `0004 -> 0005` upgrade test (row/index/checksum preservation, new CHECK/FK constraints, re-application), 4 application integration tests (evaluation proposal approval/queries/validation/rollback, Seed adoption/rejection/retirement/governance and concurrent adoption, activation/Seed ownership guards, evaluation-vs-activation/Seed immutability), 1 MCP evaluation-proposal test and 2 CLI tests (Task A → Learning → Task B end-to-end acceptance plus CLI text/JSON outputs, rejection/withdrawal boundaries and guards) — bringing the suite to **217 top-level tests across 24 packages with tests (27 packages total, 3 without test files)**. Existing tests that hard-coded schema version 4 or the `0005_pending.sql` fixture were advanced to version 5 and `0006_pending.sql`.
+
+Verification run on 2026-12-21 (Windows/amd64, Go 1.27.3): `go vet ./...`, `go build ./...`, `go test ./... -count=1` pass (217 top-level tests; 24 packages with tests of 27); CGO-free cross-compilation passes for windows/amd64, darwin/arm64, linux/amd64 and linux/arm64; `gofmt` check over changed/new Go files clean (CRLF checkout normalized before check) and `git diff --check` clean. Local caveats unchanged: CRLF checkout makes raw `gofmt -l .` flag files; `go test -race` cannot run locally because CGO is disabled and no C compiler is present (CI covers it); runtime verification remains Windows-only.
+
+Known Phase 7 limits: comparison support is declarative (`has_comparison`, `comparison`, reference-checked `comparison_task_id`) with no statistical or causal inference; evaluations are immutable append-only records with no update/supersede workflow; no automatic Seed adoption or score recalculation; `governance.require_seed_approval`/`require_knowledge_review` remain reserved and never bypass explicit review; proposal creation remains MCP/application-only (no CLI create command); proposal-creating MCP tools have no idempotency key; `BuildContext` still appends a new activation row per call; migration `0005` rebuilds three tables in one transaction; runtime tests are Windows-only and race tests are CI-only.
 

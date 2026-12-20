@@ -347,7 +347,7 @@ func TestRetrievalContextAndActivationCLI(t *testing.T) {
 	requireContains(t, "uninitialized error", res.err.Error(), "alaya init")
 
 	pendingFS := overlayFS(t, map[string]string{
-		"0005_pending.sql": "CREATE TABLE pending_table (id TEXT PRIMARY KEY);",
+		"0006_pending.sql": "CREATE TABLE pending_table (id TEXT PRIMARY KEY);",
 	})
 	for _, args := range [][]string{
 		{"--home", home, "memory", "search", "--query", "parser"},

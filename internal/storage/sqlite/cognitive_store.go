@@ -11,6 +11,7 @@ import (
 
 	"github.com/alaya-agi/alaya/internal/application/cognitive"
 	"github.com/alaya-agi/alaya/internal/domain/activation"
+	"github.com/alaya-agi/alaya/internal/domain/evaluation"
 	"github.com/alaya-agi/alaya/internal/domain/experience"
 	"github.com/alaya-agi/alaya/internal/domain/governance"
 	"github.com/alaya-agi/alaya/internal/domain/knowledge"
@@ -146,18 +147,64 @@ func (s *CognitiveStore) querySeeds(ctx context.Context, query string, args ...a
 }
 
 func (s *CognitiveStore) GetSeed(ctx context.Context, id string) (*seed.Seed, error) {
-	row := s.db.QueryRowContext(ctx, seedSelectColumns+" FROM seeds WHERE id = ?", id)
-	item, err := scanSeed(row)
+	item, err := getSeedRow(ctx, s.db, id)
 	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, fmt.Errorf("%w: seed %q", cognitive.ErrNotFound, id)
-		}
-		return nil, fmt.Errorf("load seed %q: %w", id, err)
+		return nil, err
 	}
 	if err := s.loadSeedProvenance(ctx, s.db, &item); err != nil {
 		return nil, err
 	}
 	return &item, nil
+}
+
+// ListEvaluations returns evaluation records matching the exact field filters,
+// newest first.
+func (s *CognitiveStore) ListEvaluations(ctx context.Context, filter cognitive.EvaluationFilter) ([]evaluation.Record, error) {
+	var where []string
+	var args []any
+	for _, clause := range []struct {
+		column string
+		value  string
+	}{
+		{"task_id", filter.TaskID},
+		{"experience_id", filter.ExperienceID},
+		{"seed_id", filter.SeedID},
+		{"seed_activation_id", filter.SeedActivationID},
+		{"kind", string(filter.Kind)},
+	} {
+		if clause.value != "" {
+			where = append(where, clause.column+" = ?")
+			args = append(args, clause.value)
+		}
+	}
+	query := evaluationSelectColumns + " FROM evaluations"
+	if len(where) > 0 {
+		query += " WHERE " + strings.Join(where, " AND ")
+	}
+	query += " ORDER BY created_at DESC, id DESC LIMIT ?"
+	args = append(args, normalizeStoreLimit(filter.Limit))
+
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list evaluations: %w", err)
+	}
+	defer rows.Close()
+	var out []evaluation.Record
+	for rows.Next() {
+		item, err := scanEvaluation(rows)
+		if err != nil {
+			return nil, fmt.Errorf("list evaluations: %w", err)
+		}
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list evaluations: %w", err)
+	}
+	return out, nil
+}
+
+func (s *CognitiveStore) GetEvaluation(ctx context.Context, id string) (*evaluation.Record, error) {
+	return getEvaluation(ctx, s.db, id)
 }
 
 func (s *CognitiveStore) GetExperience(ctx context.Context, id string) (*experience.Experience, error) {
@@ -339,6 +386,8 @@ const auditSelectColumns = `SELECT id, entity_type, entity_id, action, actor, de
 
 const activationSelectColumns = `SELECT id, seed_id, task_id, agent_id, session_id, relevance, activation, rationale, task_description, context, created_at, metadata`
 
+const evaluationSelectColumns = `SELECT id, kind, task_id, task_description, context, experience_id, seed_id, seed_activation_id, observed_behavior, task_outcome, evidence_refs, has_comparison, comparison, comparison_task_id, conclusion, causal_status, created_at, metadata`
+
 // cognitiveQueryer is satisfied by *sql.DB and *sql.Tx.
 type cognitiveQueryer interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
@@ -449,6 +498,69 @@ func (t *cognitiveTx) KnowledgeExists(ctx context.Context, id string) (bool, err
 
 func (t *cognitiveTx) SeedExists(ctx context.Context, id string) (bool, error) {
 	return rowExists(ctx, t.tx, "seeds", id)
+}
+
+func (t *cognitiveTx) GetSeed(ctx context.Context, id string) (*seed.Seed, error) {
+	item, err := getSeedRow(ctx, t.tx, id)
+	if err != nil {
+		return nil, err
+	}
+	return &item, nil
+}
+
+// UpdateSeedStatus persists a Seed lifecycle transition only when the stored
+// status still matches expectedFrom, so a concurrent transition cannot be
+// overwritten silently.
+func (t *cognitiveTx) UpdateSeedStatus(ctx context.Context, s seed.Seed, expectedFrom seed.Status) error {
+	metadata, err := encodeMetadata(s.Metadata)
+	if err != nil {
+		return fmt.Errorf("encode seed metadata: %w", err)
+	}
+	res, err := t.tx.ExecContext(ctx,
+		`UPDATE seeds SET status = ?, updated_at = ?, metadata = ? WHERE id = ? AND status = ?`,
+		string(s.Status), formatTimestamp(s.UpdatedAt), metadata, s.ID, string(expectedFrom))
+	if err != nil {
+		return fmt.Errorf("update seed %q status: %w", s.ID, err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("rows affected for seed %q: %w", s.ID, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: seed %q status changed concurrently (expected %q)", seed.ErrInvalidTransition, s.ID, expectedFrom)
+	}
+	return nil
+}
+
+func (t *cognitiveTx) GetActivation(ctx context.Context, id string) (*activation.Activation, error) {
+	return getActivation(ctx, t.tx, id)
+}
+
+func (t *cognitiveTx) CreateEvaluation(ctx context.Context, e evaluation.Record) error {
+	metadata, err := encodeMetadata(e.Metadata)
+	if err != nil {
+		return fmt.Errorf("encode evaluation metadata: %w", err)
+	}
+	evidenceRefs, err := encodeStringSlice(e.EvidenceRefs)
+	if err != nil {
+		return fmt.Errorf("encode evaluation evidence_refs: %w", err)
+	}
+	hasComparison := 0
+	if e.HasComparison {
+		hasComparison = 1
+	}
+	_, err = t.tx.ExecContext(ctx,
+		`INSERT INTO evaluations (id, kind, task_id, task_description, context, experience_id, seed_id, seed_activation_id, observed_behavior, task_outcome, evidence_refs, has_comparison, comparison, comparison_task_id, conclusion, causal_status, created_at, metadata)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.ID, string(e.Kind), e.TaskID, e.TaskDescription, e.Context,
+		nullString(e.ExperienceID), nullString(e.SeedID), nullString(e.SeedActivationID),
+		e.ObservedBehavior, e.TaskOutcome, evidenceRefs, hasComparison, e.Comparison,
+		nullString(e.ComparisonTaskID), string(e.Conclusion), string(e.CausalStatus),
+		formatTimestamp(e.CreatedAt), metadata)
+	if err != nil {
+		return fmt.Errorf("insert evaluation %q: %w", e.ID, err)
+	}
+	return nil
 }
 
 func rowExists(ctx context.Context, q cognitiveQueryer, table, id string) (bool, error) {
@@ -628,6 +740,42 @@ func insertProvenance(ctx context.Context, exec cognitiveExecutor, table, ownerC
 		}
 	}
 	return nil
+}
+
+func getSeedRow(ctx context.Context, q cognitiveQueryer, id string) (seed.Seed, error) {
+	row := q.QueryRowContext(ctx, seedSelectColumns+" FROM seeds WHERE id = ?", id)
+	item, err := scanSeed(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return seed.Seed{}, fmt.Errorf("%w: seed %q", cognitive.ErrNotFound, id)
+		}
+		return seed.Seed{}, fmt.Errorf("load seed %q: %w", id, err)
+	}
+	return item, nil
+}
+
+func getActivation(ctx context.Context, q cognitiveQueryer, id string) (*activation.Activation, error) {
+	row := q.QueryRowContext(ctx, activationSelectColumns+" FROM seed_activations WHERE id = ?", id)
+	item, err := scanActivation(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("%w: seed activation %q", cognitive.ErrNotFound, id)
+		}
+		return nil, fmt.Errorf("load seed activation %q: %w", id, err)
+	}
+	return &item, nil
+}
+
+func getEvaluation(ctx context.Context, q cognitiveQueryer, id string) (*evaluation.Record, error) {
+	row := q.QueryRowContext(ctx, evaluationSelectColumns+" FROM evaluations WHERE id = ?", id)
+	item, err := scanEvaluation(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("%w: evaluation %q", cognitive.ErrNotFound, id)
+		}
+		return nil, fmt.Errorf("load evaluation %q: %w", id, err)
+	}
+	return &item, nil
 }
 
 func getExperience(ctx context.Context, q cognitiveQueryer, id string) (*experience.Experience, error) {
@@ -918,6 +1066,39 @@ func scanAudit(sc rowScanner) (governance.AuditLog, error) {
 	return a, nil
 }
 
+func scanEvaluation(sc rowScanner) (evaluation.Record, error) {
+	var e evaluation.Record
+	var kind, evidenceRefs, conclusion, causalStatus, createdAt, metadata string
+	var experienceID, seedID, seedActivationID, comparisonTaskID sql.NullString
+	var hasComparison int
+	if err := sc.Scan(&e.ID, &kind, &e.TaskID, &e.TaskDescription, &e.Context,
+		&experienceID, &seedID, &seedActivationID, &e.ObservedBehavior, &e.TaskOutcome,
+		&evidenceRefs, &hasComparison, &e.Comparison, &comparisonTaskID,
+		&conclusion, &causalStatus, &createdAt, &metadata); err != nil {
+		return evaluation.Record{}, err
+	}
+	e.Kind = evaluation.Kind(kind)
+	e.ExperienceID = experienceID.String
+	e.SeedID = seedID.String
+	e.SeedActivationID = seedActivationID.String
+	if err := decodeStringSlice(evidenceRefs, &e.EvidenceRefs); err != nil {
+		return evaluation.Record{}, fmt.Errorf("evaluation %q evidence_refs: %w", e.ID, err)
+	}
+	e.HasComparison = hasComparison != 0
+	e.ComparisonTaskID = comparisonTaskID.String
+	e.Conclusion = evaluation.Conclusion(conclusion)
+	e.CausalStatus = evaluation.CausalStatus(causalStatus)
+	created, err := parseTimestamp(createdAt)
+	if err != nil {
+		return evaluation.Record{}, fmt.Errorf("evaluation %q created_at: %w", e.ID, err)
+	}
+	e.CreatedAt = created
+	if err := decodeMetadata(metadata, &e.Metadata); err != nil {
+		return evaluation.Record{}, fmt.Errorf("evaluation %q: %w", e.ID, err)
+	}
+	return e, nil
+}
+
 func scanActivation(sc rowScanner) (activation.Activation, error) {
 	var a activation.Activation
 	var createdAt, metadata string
@@ -1021,6 +1202,13 @@ func encodeStringSlice(in []string) (string, error) {
 		return "", err
 	}
 	return string(b), nil
+}
+
+func nullString(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
 }
 
 func decodeStringSlice(raw string, dst *[]string) error {
