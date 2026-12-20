@@ -6,3 +6,6 @@
 # Go test artifacts
 *.test
 *.out
+
+# Local WorkBuddy workspace data (memory, probes, temp logs)
+.workbuddy/
