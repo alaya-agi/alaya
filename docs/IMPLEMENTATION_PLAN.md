@@ -1,7 +1,7 @@
 # ALAYA — Implementation Plan
 
 **Source of truth:** [mvp-design.md](mvp-design.md) (Technical Architecture & Implementation Specification v0.1)
-**Status:** Phase 1 (Project Foundation) — **Done**. Phase 2 (Core Domain & Lifecycle Event Protocol) — **Done**, including the Phase 1 review amendments and the Phase 2 acceptance/reliability fixes (deterministic out-of-order session lifecycle projection, exclusive no-replace restore installation, canonical JSON idempotency) verified. Phase 3 (Cognitive State) — **Done** (see §11). Phase 4 (Cognitive Runtime) — **Done** (see §12, including the concurrent-init readonly-connection reliability fix). Phase 5 (MCP Server) — **Done** (see §13). **Next milestone:** Phase 6 — Agent Integrations (not started).
+**Status:** Phase 1 (Project Foundation) — **Done**. Phase 2 (Core Domain & Lifecycle Event Protocol) — **Done**, including the Phase 1 review amendments and the Phase 2 acceptance/reliability fixes (deterministic out-of-order session lifecycle projection, exclusive no-replace restore installation, canonical JSON idempotency) verified. Phase 3 (Cognitive State) — **Done** (see §11). Phase 4 (Cognitive Runtime) — **Done** (see §12, including the concurrent-init readonly-connection reliability fix). Phase 5 (MCP Server) — **Done** (see §13). Phase 6 (Agent Integrations) — **Done** (see §14). **Next milestone:** Phase 7 — Cognitive Learning Loop (not started).
 **Last updated:** 2026-12-20
 
 ## 1. Specification Analysis
@@ -73,7 +73,7 @@ Full rationale, licenses and rejected alternatives: [TECHNICAL_DECISIONS.md](TEC
 
 ## 2. Package Structure
 
-Actual tree after Phase 5:
+Actual tree after Phase 6:
 
 ```text
 alaya/
@@ -86,7 +86,8 @@ alaya/
 │   ├── cli/                     Cobra commands: version, init, status, doctor, config show,
 │   │                            agent/session/task/event list, proposal list/approve/reject,
 │   │                            seed list/inspect, memory/knowledge search, context build,
-│   │                            activation list, serve (MCP stdio), backup create/restore
+│   │                            activation list, serve (MCP stdio), hook claude/codex,
+│   │                            backup create/restore
 │   ├── config/                  config schema, precedence, path resolution, validation, template, CreateNew
 │   ├── logging/                 slog logger factory (text/json, level)
 │   ├── domain/
@@ -107,11 +108,16 @@ alaya/
 │   │   │                        retrieval.go (search, ranking, queryUnits), context.go (projection, activations)
 │   │   └── backup/              backup.go: Store port + Service (Create/Restore)
 │   ├── integration/
-│   │   └── mcp/                 stdio MCP server: seven tools over application services,
-│   │                            inferred schemas, structured output, explicit tool errors
+│   │   ├── mcp/                 stdio MCP server: seven tools over application services,
+│   │   │                        inferred schemas, structured output, explicit tool errors
+│   │   ├── hooks/               shared hook parsing, redaction, payload and idempotency helpers (stdlib + event domain)
+│   │   ├── claude/              Claude Code hook payload normalization
+│   │   └── codex/               Codex hook payload normalization
 │   └── storage/
 │       └── sqlite/              connection/DSN, migrations, lifecycle_store.go, cognitive_store.go,
 │                                backup.go (VACUUM INTO, staged verified restore, exclusive install)
+├── skills/
+│   └── alaya/SKILL.md           portable Agent Skill (workflow guidance)
 ├── migrations/
 │   ├── embed.go                 //go:embed *.sql
 │   ├── 0001_init.sql            alaya_meta table (immutable)
@@ -126,7 +132,8 @@ alaya/
 │   ├── TECHNICAL_DECISIONS.md   decisions and verified dependency facts
 │   ├── PHASE3_DESIGN.md         Phase 3 schema, workflow and test matrix
 │   ├── PHASE4_DESIGN.md         Phase 4 retrieval, context projection and activation design
-│   └── PHASE5_DESIGN.md         Phase 5 MCP tool contracts, go-sdk facts and test matrix
+│   ├── PHASE5_DESIGN.md         Phase 5 MCP tool contracts, go-sdk facts and test matrix
+│   └── PHASE6_DESIGN.md         Phase 6 hook adapters, redaction/capture policy, Skill and installation
 ├── go.mod
 ├── go.sum
 └── README.md
@@ -178,6 +185,7 @@ CLI ─────────────────────────�
 - Phase 3 dependency flow: `cli ─► app ─► application/cognitive ─► domain/{experience,memory,knowledge,seed,governance}`; `app ─► storage/sqlite.CognitiveStore ─► application/cognitive`. The cognitive package declares `Store`/`Tx`; SQLite returns domain types and records transitions/audit logs inside the same transaction as the state change.
 - Phase 4 dependency flow: retrieval, context projection and activations stay in `application/cognitive` (`retrieval.go`, `context.go`) and `sqlite.CognitiveStore` (`FindMemories`/`FindKnowledge`/`RecordActivation`/`ListActivations`); domain types `activation` and `cogcontext` are standard-library only. FTS5 trigram tables are storage-internal derived data; application scoring and projection rules stay provider-independent and shared by CLI and MCP tools.
 - Phase 5 dependency flow: `cli.serve ─► app.Runtime ─► application/{cognitive,lifecycle}` and `cli.serve ─► integration/mcp ─► application/{cognitive,lifecycle} + domain`. `internal/integration/mcp` imports the go-sdk and application services but never `storage/sqlite`, `cli` or `app`. `cognitive.Service.CreateProposals` and `SeedFilter.Query`/`Units` are the only application additions; CLI and MCP share them.
+- Phase 6 dependency flow: `cli.hook ─► app.Runtime ─► application/lifecycle` and `cli.hook ─► integration/{claude,codex} ─► integration/hooks ─► domain/event`. Adapters are pure normalizers (no SQLite, CLI, config or logging imports); the hook CLI loads config, enforces capture flags/redaction inputs, opens the existing runtime with the standard guards and calls the shared `EventIngestionService`. No schema migration or application-service change was needed.
 
 ## 4. SQLite Strategy
 
@@ -201,7 +209,7 @@ CLI ─────────────────────────�
 - **Tools = the seven application interfaces in §11.1:** `alaya_get_context`, `alaya_submit_event`, `alaya_submit_experience`, `alaya_search_memory`, `alaya_search_knowledge`, `alaya_list_seeds`, `alaya_propose_learning`.
 - Thin adapters: validate inputs, call `internal/application` services shared with the CLI, return structured JSON with provenance references. Explicit errors. No raw database or unrestricted mutation tools. `alaya_propose_learning` only creates pending proposals — never adopts.
 - Multiple agents may each launch their own stdio ALAYA process against the same local database; relies on the SQLite concurrency settings in §4. No daemon/HTTP API unless real contention or requirements justify it.
-- **Phase 6 adapters:** Claude Code and Codex integration via MCP registration + `skills/alaya/SKILL.md` + supported lifecycle hooks. Normalization into the unified `LifecycleEvent` happens in `internal/integration/{claude,codex}`; raw payloads and source reliability are preserved; capability differences are documented rather than faked.
+- **Phase 6 adapters:** Claude Code and Codex integration via MCP registration + `skills/alaya/SKILL.md` + supported lifecycle hooks. Normalization into the unified `LifecycleEvent` happens in `internal/integration/{claude,codex}`; raw payloads and source reliability are preserved; capability differences are documented rather than faked. Delivered in Phase 6 (see §14): `alaya hook claude|codex` + shared `internal/integration/hooks` helpers; adapters redact sensitive keys and token patterns before events reach ingestion, and honor `capture.events`/`capture.tool_details`/`capture.raw_payloads`.
 
 ## 6. Development Milestones
 
@@ -212,7 +220,7 @@ CLI ─────────────────────────�
 | **3 — Cognitive State** | Experience, Memory, Knowledge, Seed, Proposal domain + persistence; provenance links; `cognitive_transitions`/`audit_logs`; CLI `proposal list/approve/reject`, `seed list/inspect` | Experiences reference source events; memories reference experiences; knowledge references evidence; Seed candidates reviewable; proposal ≠ adoption | **Done** (verified 2026-12-20) |
 | **4 — Cognitive Runtime** | Retrieval (exact id/tag, FTS5, metadata filters, applicability filters), relevance ranking, context projection, limits, Seed activation recording | Relevant context retrieved with provenance; irrelevant records excluded; activation recorded independently from Memory retrieval; context limits enforced | **Done** (verified 2026-12-20) |
 | **5 — MCP Server** | go-sdk stdio server, seven tools, structured inputs/outputs, error handling, integration tests | External MCP client retrieves context, submits events/experiences/proposals, searches memory/knowledge/seeds | **Done** (verified 2026-12-20) |
-| **6 — Agent Integrations** | Claude Code adapter, Codex adapter, Agent Skill, supported hooks, installation docs | Both agents connect, retrieve context and submit events with distinct payloads normalized to the protocol; limitations documented | Planned |
+| **6 — Agent Integrations** | Claude Code adapter, Codex adapter, Agent Skill, supported hooks, installation docs | Both agents connect, retrieve context and submit events with distinct payloads normalized to the protocol; limitations documented | **Done** (verified 2026-12-20) |
 | **7 — Cognitive Learning Loop** | Experience evaluation, memory/knowledge/seed proposals, adoption, activation, contribution/evaluation records, Task A → Task B E2E test | Task A → learning → Task B works; transitions traceable; governance enforced; observable difference between context conditions with conservative causal claims | Planned |
 
 Every phase must leave the repository buildable and testable.
@@ -226,7 +234,7 @@ Every phase must leave the repository buildable and testable.
 - **Phase 4 cognitive runtime tests:** query-unit and applicability-term unit tests, relevance formula tests, context-request normalization tests; domain tests for `activation.Activation` and `cogcontext.CognitiveContext`; SQLite migration 0003 → 0004 upgrade test (backfill, FTS insert/update/delete triggers, `seed_activations` CHECK/FK constraints, checksum preservation); application integration tests on real SQLite covering Memory/Knowledge retrieval (exact ID/tag/metadata/status filters, English FTS5 + Chinese bigram `LIKE` matching, AND semantics, ranking/tie-breaks, limits), context projection (relevance threshold, seed applicability/activation formulas, provenance, uncertainties, character/section budgets, recorded activations and untouched Seeds), activation listing/filters and isolation from search; CLI test for `memory search`, `knowledge search`, `context build`, `activation list` (text/JSON, validation, uninitialized/pending-schema guards).
 - **Phase 5 MCP tests:** SDK-client integration tests over `NewInMemoryTransports` against real SQLite (`internal/integration/mcp`): tool list/schema/annotation checks, all seven tools including validation and not-found errors, pending-proposal isolation, batch atomicity via `CreateProposals`, Seed query/status filters; plus `alaya serve` end-to-end over injected stdin/stdout pipes (SDK client `ListTools` + tool call, clean shutdown on disconnect, stdout protocol-only), uninitialized/pending-migration guards and help output. Application tests for `SeedFilter.Query` (AND units across five searchable fields, Chinese bigrams, limit after filtering) and `CreateProposals` atomic rollback.
 - **CLI integration tests:** build the real command tree with injected writers, environment lookup and home/config hooks; every test runs in a `t.TempDir()` sandbox with `--home` or `ALAYA_HOME` so the real user profile is never touched. Covers full init → status → doctor → config show lifecycle, repeated init preserving config, concurrent init creating config exactly once, invalid config errors, env/flag precedence, pending-migration detection, cancelled context; Phase 2 adds `agent/session/task/event list` (filters, JSON, empty results, uninitialized/pending-schema errors) and `backup create` / `backup restore` (no-replace refusal, replace, fresh location, invalid backup); Phase 3 adds `proposal list/approve/reject` and `seed list/inspect`.
-- **Phase 5–7 additions:** MCP tool tests via the official SDK client over an in-memory/stdio transport; adapter fixture tests for provider payload normalization; end-to-end Task A → learning → Task B acceptance test using a temp data dir; architecture test asserting `internal/domain` imports only allowed packages.
+- **Phase 5–7 additions:** MCP tool tests via the official SDK client over an in-memory/stdio transport; adapter fixture tests for provider payload normalization (Phase 6: `internal/integration/{claude,codex,hooks}` plus `alaya hook` CLI flows with injected stdin); end-to-end Task A → learning → Task B acceptance test using a temp data dir; architecture test asserting `internal/domain` imports only allowed packages.
 - **Per-phase gate:** `go fmt ./...`, `go vet ./...`, `go test ./...`, `go build ./...` all clean.
 
 ## 8. Key Technical Risks and Mitigations
@@ -325,5 +333,22 @@ Delivered (2026-12-20):
 
 Verification run on 2026-12-20 (Windows/amd64, Go 1.27.3): `go vet ./...`, `go build ./...`, `go test ./... -count=1` pass (179 top-level tests; 20 packages with tests of 23); CGO-free cross-compilation passes for windows/amd64, darwin/arm64, linux/amd64 and linux/arm64. Local caveats: CRLF checkout makes local `gofmt -l .` flag files (repository blobs are LF); `go test -race` could not start locally because CGO is disabled and no C compiler is present (CI includes it). Runtime verification remains Windows-only.
 
-Known Phase 5 limits: Claude Code / Codex adapters, hooks and Agent Skill arrive in Phase 6; stdio transport only (no HTTP/SSE, daemon mode or authentication); no MCP resources/prompts/sampling; no approval/rejection tool over MCP (review stays in the CLI); events submitted through the generic tool carry source `mcp` (provider-specific tagging belongs to the adapters); unlike `alaya_submit_event`, proposal-creating tools have no idempotency key; Seed adoption workflow, contribution/evaluation records and the Task A → Task B learning loop remain in Phase 7.
+Known Phase 5 limits (Phase 5 snapshot; Phase 6 delivered the adapters, hooks and Agent Skill — see §14): Claude Code / Codex adapters and hooks were delivered in Phase 6; stdio transport only (no HTTP/SSE, daemon mode or authentication); no MCP resources/prompts/sampling; no approval/rejection tool over MCP (review stays in the CLI); events submitted through the generic tool carry source `mcp`; unlike `alaya_submit_event`, proposal-creating tools have no idempotency key; Seed adoption workflow, contribution/evaluation records and the Task A → Task B learning loop remain in Phase 7.
+
+## 14. Phase 6 Scope and Verification
+
+Delivered (2026-12-20):
+
+- **Design blueprint:** `docs/PHASE6_DESIGN.md` records the verified Claude Code and Codex hook facts (events, stdin fields, config locations, MCP registration, exit-code and timeout semantics), the normalization contract, redaction and capture policy, Skill content and test matrix.
+- **Shared hook helpers (`internal/integration/hooks`):** strict JSON-object parsing with `UseNumber` (large integers preserved), typed field extraction (wrong-typed optional fields ignored), recursive redaction (sensitive key names and common token patterns) for payloads and raw events, normalized payload encoding, deterministic idempotency keys (hashed above 200 chars) and shared extension event-type constants.
+- **Claude Code adapter (`internal/integration/claude`):** pure `Normalize(raw, opts)` mapping `SessionStart`→`session.started`, `SessionEnd`→`session.ended`, `UserPromptSubmit`→`prompt.submitted`, `PreToolUse`/`PostToolUse`/`PostToolUseFailure`→`tool.started`/`tool.completed`/`tool.failed`, `Stop`→`task.completed` (`task.updated` when `stop_hook_active` is true), `StopFailure`→`task.failed`, `SubagentStart`/`SubagentStop`→`subagent.started`/`subagent.completed`, `PreCompact`/`PostCompact`→`context.compacting`/`context.compacted`, `TaskCreated`/`TaskCompleted`→`agent.task.created`/`agent.task.completed`; unknown hook events become `claude.hook.<snake>`. Provider `claude-code`, adapter `claude-hooks`, agent `claude-code`, reliability `observed`, `transcript_path` excluded from normalized payloads, missing `session_id`/`hook_event_name` rejected.
+- **Codex adapter (`internal/integration/codex`):** the same contract with Codex mappings (`Interrupt`→`task.aborted`, `Stop`, subagent/compaction events, unknown events `codex.hook.<snake>`), preserving `model`, `permission_mode` and `turn_id`; idempotency from `tool_use_id` (fallback `turn_id`+`tool_name`), `turn_id`, or `agent_id`.
+- **Hook CLI (`alaya hook claude|codex`):** reads up to 16 MiB from stdin, loads config, honors `capture.events` (skip without touching the DB), `capture.tool_details` (omit or keep tool fields in both payload and raw event), and `capture.raw_payloads` (ingestion policy); opens the existing runtime with the standard uninitialized/pending-migration guards and calls `EventIngestionService.Ingest`. Fail-open default: errors go to stderr, exit 0, stdout is never written and success is silent; `--strict` returns errors. Hook runs use a warn-level logger so runtime info logs do not clutter stderr.
+- **Agent Skill:** `skills/alaya/SKILL.md` (`name: alaya` frontmatter) with the spec §13.4 guidance: context before substantial tasks, considering memories/Seeds, preserving context, concise evidence-backed experience submission, proposals only with evidence, proposals never adopted, facts vs assumptions, no secrets.
+- **Installation docs:** README Agent Integrations section with Claude Code (`claude mcp add ...`, `settings.json` hooks snippet, Skill copy) and Codex (`codex mcp add ...`/`config.toml`, `hooks.json` snippet with `SessionEnd`/`Interrupt` timeouts, `/hooks` trust note), capture/redaction policy and limitations.
+- **Tests:** 20 new top-level tests (5 shared helper, 6 Claude adapter, 4 Codex adapter, 5 CLI/Skill), bringing the suite to 199 top-level tests across 23 packages with tests (26 packages total, 3 without test files).
+
+Verification run on 2026-12-20 (Windows/amd64, Go 1.27.3): `go vet ./...`, `go build ./...`, `go test ./... -count=1` pass (199 top-level tests; 23 packages with tests of 26); CGO-free cross-compilation passes for windows/amd64, darwin/arm64, linux/amd64 and linux/arm64. Local caveats: CRLF checkout makes local `gofmt -l .` flag files (repository blobs are LF); `go test -race` could not start locally because CGO is disabled and no C compiler is present (CI includes it). Runtime verification remains Windows-only.
+
+Known Phase 6 limits: no automatic installer writes agent configuration; adapters are fixture-tested only (real Claude Code/Codex hooks are not run in CI); Codex requires hook trust review and may have hooks disabled by policy; provider schema changes may require mapping updates (unknown events are preserved, unknown fields in mapped events survive only in `raw_event` when raw capture is enabled); redaction covers common credential keys and token patterns only; events without provider-stable ids are not deduplicated; ALAYA task boundaries are inferred from prompt/Stop events and session correlation; Phase 7 (experience evaluation, adoption workflow, contribution/evaluation records, learning loop) remains out of scope.
 

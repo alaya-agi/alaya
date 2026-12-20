@@ -2,7 +2,7 @@
 
 **The cognitive layer for AI Agents.** ALAYA is a local-first cognitive architecture that helps existing AI Agents accumulate experiences, organize knowledge, form governed cognitive dispositions (Seeds), and carry useful context across sessions and tasks.
 
-> Status: **Phase 1 (Project Foundation) — Done.** **Phase 2 — Core Domain & Lifecycle Event Protocol — Done.** **Phase 3 — Cognitive State — Done.** **Phase 4 — Cognitive Runtime — Done** (retrieval, context projection, Seed activation recording). **Phase 5 — MCP Server — Done**: `alaya serve` runs a stdio MCP server exposing seven tools — `alaya_get_context`, `alaya_submit_event`, `alaya_submit_experience`, `alaya_search_memory`, `alaya_search_knowledge`, `alaya_list_seeds`, `alaya_propose_learning` — as thin adapters over the same application services the CLI uses. MCP tools never approve or adopt proposals; submitted experiences and learning proposals stay `pending` until human review. **Phase 6 — Agent Integrations** is the next milestone; Claude Code / Codex adapters follow per [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md). Design details: [`docs/PHASE3_DESIGN.md`](docs/PHASE3_DESIGN.md), [`docs/PHASE4_DESIGN.md`](docs/PHASE4_DESIGN.md), [`docs/PHASE5_DESIGN.md`](docs/PHASE5_DESIGN.md).
+> Status: **Phase 1 (Project Foundation) — Done.** **Phase 2 — Core Domain & Lifecycle Event Protocol — Done.** **Phase 3 — Cognitive State — Done.** **Phase 4 — Cognitive Runtime — Done** (retrieval, context projection, Seed activation recording). **Phase 5 — MCP Server — Done**: `alaya serve` runs a stdio MCP server exposing seven tools — `alaya_get_context`, `alaya_submit_event`, `alaya_submit_experience`, `alaya_search_memory`, `alaya_search_knowledge`, `alaya_list_seeds`, `alaya_propose_learning` — as thin adapters over the same application services the CLI uses. MCP tools never approve or adopt proposals; submitted experiences and learning proposals stay `pending` until human review. **Phase 6 — Agent Integrations — Done**: `alaya hook claude` and `alaya hook codex` normalize Claude Code and Codex lifecycle hooks into observed events with redaction and capture-policy controls, the MCP server registration and hook configuration are documented below, and the portable Agent Skill lives at `skills/alaya/SKILL.md`. **Phase 7 — Cognitive Learning Loop** is the next milestone per [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md). Design details: [`docs/PHASE3_DESIGN.md`](docs/PHASE3_DESIGN.md), [`docs/PHASE4_DESIGN.md`](docs/PHASE4_DESIGN.md), [`docs/PHASE5_DESIGN.md`](docs/PHASE5_DESIGN.md), [`docs/PHASE6_DESIGN.md`](docs/PHASE6_DESIGN.md).
 >
 > Full product and technical specification: [`docs/mvp-design.md`](docs/mvp-design.md).
 
@@ -64,6 +64,9 @@ alaya context build --task T --description "Fix parser bug"  # context projectio
 alaya activation list                # recorded Seed activations (independent from Seed state)
 
 alaya serve                          # run the MCP server over stdio (for MCP clients/agents)
+
+alaya hook claude                    # ingest a Claude Code hook payload from stdin (fail-open; --strict for testing)
+alaya hook codex                     # ingest a Codex hook payload from stdin
 
 alaya backup create                  # consistent SQLite snapshot in <data dir>/backups/
 alaya backup restore <file>          # restore into a missing database (stop other ALAYA processes first)
@@ -143,6 +146,8 @@ Structured logs (slog, `level=INFO ...`) are written to **stderr**; command resu
 | `alaya context build --task ID --description TEXT [--context TEXT] [--agent ID] [--session ID] [--memory-limit N] [--knowledge-limit N] [--seed-limit N] [--max-chars N] [--json]` | Build a cognitive context projection and record applicable active Seed activations in one transaction |
 | `alaya activation list [--seed ID] [--task ID] [--limit N] [--json]` | List recorded Seed activations, newest first |
 | `alaya serve` | Run the MCP server over stdin/stdout (protocol on stdout, logs on stderr). Requires an initialized database at the current schema version; exits when the client disconnects or on SIGINT/SIGTERM |
+| `alaya hook claude [--strict]` | Normalize a Claude Code hook JSON payload from stdin and ingest it as an observed lifecycle event. Fail-open by default (errors on stderr, exit 0, stdout always empty); `--strict` returns errors for testing |
+| `alaya hook codex [--strict]` | Normalize a Codex hook JSON payload from stdin and ingest it as an observed lifecycle event (same fail-open contract) |
 | `alaya backup create` | Write a consistent `VACUUM INTO` snapshot to `<data directory>/backups/alaya-<UTC timestamp>-<short id>.db` and verify it read-only |
 | `alaya backup restore <file> [--replace]` | Validate the backup read-only, apply pending migrations to a staged copy, verify it, install it atomically and verify the restored database. Never overwrites an existing database without `--replace`: the no-replace install is an exclusive atomic hard-link operation with no rename fallback, and filesystems without hard links fail explicitly. Stop all ALAYA processes that have the target database open before restoring (maintenance operation) |
 
@@ -217,7 +222,88 @@ Notes:
 - Protocol messages use **stdout** only; structured logs go to stderr. The command fails with the standard hints when the database is uninitialized or migrations are pending.
 - No MCP tool approves, rejects or adopts proposals, and there is no raw database access tool. Review stays in the CLI (`alaya proposal approve/reject`).
 - `alaya_get_context` is additive: it records `seed_activations` rows just like `context build`; Seed rows are never modified.
-- Events submitted through the generic tool are tagged provider `mcp`; provider-specific identity and hooks arrive with the Phase 6 adapters.
+- Events submitted through the generic tool are tagged provider `mcp`; provider-specific identity comes from the Claude Code and Codex hook adapters (see Agent Integrations).
+
+## Agent Integrations (Phase 6)
+
+ALAYA integrates with Claude Code and Codex through three complementary mechanisms: **MCP** (`alaya serve`, tools), **lifecycle hooks** (automatic event capture through `alaya hook claude` / `alaya hook codex`) and the portable **Agent Skill** (`skills/alaya/SKILL.md`).
+
+### Claude Code
+
+Register the MCP server and install the Skill:
+
+```bash
+claude mcp add --transport stdio alaya -- alaya serve
+mkdir -p ~/.claude/skills && cp -r skills/alaya ~/.claude/skills/
+```
+
+Add ALAYA hooks to `~/.claude/settings.json` (or `.claude/settings.json` for one project):
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{"hooks": [{"type": "command", "command": "alaya hook claude"}]}],
+    "SessionEnd": [{"hooks": [{"type": "command", "command": "alaya hook claude"}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "alaya hook claude"}]}],
+    "PreToolUse": [{"hooks": [{"type": "command", "command": "alaya hook claude"}]}],
+    "PostToolUse": [{"hooks": [{"type": "command", "command": "alaya hook claude"}]}],
+    "PostToolUseFailure": [{"hooks": [{"type": "command", "command": "alaya hook claude"}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "alaya hook claude"}]}],
+    "SubagentStart": [{"hooks": [{"type": "command", "command": "alaya hook claude"}]}],
+    "SubagentStop": [{"hooks": [{"type": "command", "command": "alaya hook claude"}]}],
+    "PreCompact": [{"hooks": [{"type": "command", "command": "alaya hook claude"}]}],
+    "PostCompact": [{"hooks": [{"type": "command", "command": "alaya hook claude"}]}]
+  }
+}
+```
+
+### Codex
+
+Register the MCP server:
+
+```bash
+codex mcp add alaya -- alaya serve
+```
+
+or add to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.alaya]
+command = "alaya"
+args = ["serve"]
+```
+
+Add hooks to `~/.codex/hooks.json` (`$CODEX_HOME/hooks.json`):
+
+```json
+{
+  "description": "ALAYA lifecycle capture",
+  "hooks": {
+    "SessionStart": [{"hooks": [{"type": "command", "command": "alaya hook codex"}]}],
+    "SessionEnd": [{"hooks": [{"type": "command", "command": "alaya hook codex", "timeout": 3}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "alaya hook codex"}]}],
+    "PreToolUse": [{"hooks": [{"type": "command", "command": "alaya hook codex"}]}],
+    "PostToolUse": [{"hooks": [{"type": "command", "command": "alaya hook codex"}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "alaya hook codex"}]}],
+    "SubagentStart": [{"hooks": [{"type": "command", "command": "alaya hook codex"}]}],
+    "SubagentStop": [{"hooks": [{"type": "command", "command": "alaya hook codex"}]}],
+    "PreCompact": [{"hooks": [{"type": "command", "command": "alaya hook codex"}]}],
+    "PostCompact": [{"hooks": [{"type": "command", "command": "alaya hook codex"}]}],
+    "Interrupt": [{"hooks": [{"type": "command", "command": "alaya hook codex", "timeout": 3}]}]
+  }
+}
+```
+
+Codex requires reviewing and trusting non-managed hooks in `/hooks` before they run. Place the Skill directory according to your Codex setup (the same portable `skills/alaya/SKILL.md` file). If `alaya` is not on the agent's PATH, use its absolute path in the hook command; for a non-default data directory pass `--home <dir>` to the hook command or set `ALAYA_HOME`.
+
+### Hook behavior and capture policy
+
+- **Normalization:** `alaya hook claude` / `alaya hook codex` read one JSON hook payload from stdin and emit an observed `LifecycleEvent` (provider `claude-code` / `codex`, adapter `claude-hooks` / `codex-hooks`, agent `claude-code` / `codex`) through the shared ingestion service, so idempotency, session/task correlation and storage are the same as for MCP/CLI events. The mapping table is in [`docs/PHASE6_DESIGN.md`](docs/PHASE6_DESIGN.md).
+- **Fail-open hooks:** errors go to stderr and the command exits 0 so an agent hook never disrupts the agent; stdout is never written (Claude Code injects stdout from some hook events as context). `--strict` returns errors (non-zero exit) for manual testing.
+- **Capture flags:** `capture.events: false` disables hook ingestion; `capture.tool_details: false` (default) omits `tool_input`, `tool_response` and `error` from normalized payloads and raw events; `capture.raw_payloads: false` (default) discards the redacted raw event during ingestion.
+- **Redaction before persistence:** sensitive keys (`authorization`, `cookie`, `password`, `secret`, `token`, `api_key`, access/private key and credential names) are replaced with `[REDACTED]`, and common token formats (Bearer tokens, `sk-…`, `ghp_…`, `AKIA…`, URL credentials, `password=…`) are scrubbed inside free text. Free-form text that does not match these patterns is not redacted; disable event capture or tool details for stricter privacy.
+- **Deduplication:** tool, prompt, stop/interrupt and subagent events use provider-stable ids (`tool_use_id`, `prompt_id`/`turn_id`, `agent_id`, `task_id`) for idempotent retries; `SessionStart`, `SessionEnd`, compaction and unknown events have no provider id and are stored per invocation.
+- **Limits:** no automatic installer writes agent config files (use the snippets above); adapters are fixture-tested and the real agents are not run in CI; Codex hooks require trust review and can be disabled by policy; unknown/future hook events are tolerated as `<provider>.hook.<name>`; ALAYA task boundaries are inferred from prompt/Stop events and session correlation.
 
 ## Backup and Restore
 
@@ -292,7 +378,7 @@ go build ./...
 
 GitHub Actions CI (`.github/workflows/ci.yml`) runs on pushes and pull requests: `gofmt -l .` gate, `go vet ./...`, `go test ./... -count=1`, `go test -race ./... -count=1`, `go build ./...`, and CGO-free cross-compilation for windows/amd64, darwin/arm64, linux/amd64 and linux/arm64.
 
-Tests never touch your real profile: config/CLI tests inject temp home/config directories and every CLI test passes `--home` (or `ALAYA_HOME`) pointing into `t.TempDir()`. SQLite tests run against real database files in temp directories (no mocks), including migration upgrades from `0001` to `0004`, idempotent and concurrent event ingestion across connections, out-of-order/duplicate session lifecycle events, deterministic projection across repeated events and ingestion orders, conflict rollbacks, canonical-JSON idempotency, proposal creation/review transactions (strict payloads, missing provenance rollbacks, concurrent approval, pending-only updates), Seed provenance inspection, Phase 4 retrieval/context/activation behavior (FTS5 and Chinese bigram matching, ranking, metadata/tag/status filters, applicability and activation formulas, projections with provenance/uncertainties, character budgets, independent activation recording, migration `0004` trigger sync and constraints), exclusive no-replace restore (including concurrent restores, unsupported hard-link filesystems, orphan sidecars, concurrent-creation races and failures preserving the existing database and sidecars), replace-mode sidecar cleanup, backup/restore round trips, and Phase 5 MCP behavior (tool schemas/annotations, all seven tools over the SDK in-memory transport against real SQLite, batch proposal atomicity, Seed query filtering, and `alaya serve` end-to-end over injected stdin/stdout pipes with SDK client plus uninitialized/pending-migration guards). Runtime tests run on Windows; macOS and Linux builds are verified by cross-compilation only (windows/amd64, darwin/arm64, linux/amd64 and linux/arm64 all cross-compile).
+Tests never touch your real profile: config/CLI tests inject temp home/config directories and every CLI test passes `--home` (or `ALAYA_HOME`) pointing into `t.TempDir()`. SQLite tests run against real database files in temp directories (no mocks), including migration upgrades from `0001` to `0004`, idempotent and concurrent event ingestion across connections, out-of-order/duplicate session lifecycle events, deterministic projection across repeated events and ingestion orders, conflict rollbacks, canonical-JSON idempotency, proposal creation/review transactions (strict payloads, missing provenance rollbacks, concurrent approval, pending-only updates), Seed provenance inspection, Phase 4 retrieval/context/activation behavior (FTS5 and Chinese bigram matching, ranking, metadata/tag/status filters, applicability and activation formulas, projections with provenance/uncertainties, character budgets, independent activation recording, migration `0004` trigger sync and constraints), exclusive no-replace restore (including concurrent restores, unsupported hard-link filesystems, orphan sidecars, concurrent-creation races and failures preserving the existing database and sidecars), replace-mode sidecar cleanup, backup/restore round trips, Phase 5 MCP behavior (tool schemas/annotations, all seven tools over the SDK in-memory transport against real SQLite, batch proposal atomicity, Seed query filtering, and `alaya serve` end-to-end over injected stdin/stdout pipes with SDK client plus uninitialized/pending-migration guards), and Phase 6 hook behavior (Claude Code/Codex fixture normalization, redaction and capture flags, idempotent retries, fail-open/strict error paths, pending-migration guard, and the Skill document). Runtime tests run on Windows; macOS and Linux builds are verified by cross-compilation only (windows/amd64, darwin/arm64, linux/amd64 and linux/arm64 all cross-compile).
 
 Repository layout:
 
@@ -300,7 +386,7 @@ Repository layout:
 cmd/alaya/                     CLI entry point (signal context, exit handling)
 internal/app/                  composition root and runtime lifecycle
 internal/buildinfo/            version metadata
-internal/cli/                  Cobra commands: lifecycle inspection, cognitive proposal/seed, retrieval/context/activation, serve (MCP stdio), backup
+internal/cli/                  Cobra commands: lifecycle inspection, cognitive proposal/seed, retrieval/context/activation, serve (MCP stdio), hook (Claude/Codex capture), backup
 internal/config/               configuration schema, precedence, validation, template
 internal/logging/              slog setup
 internal/domain/{agent,session,task,event}/       pure domain models and lifecycle event protocol
@@ -310,6 +396,10 @@ internal/application/lifecycle/  ingestion, correlation, query services + persis
 internal/application/cognitive/  proposals/review, retrieval, context projection, Seed activations + persistence ports
 internal/application/backup/     backup/restore services + storage port
 internal/integration/mcp/      MCP server over stdio: seven tools, schemas and structured output
+internal/integration/hooks/    shared hook parsing, redaction, payload and idempotency helpers
+internal/integration/claude/   Claude Code hook payload normalization
+internal/integration/codex/    Codex hook payload normalization
+skills/alaya/SKILL.md          portable Agent Skill (workflow guidance)
 internal/storage/sqlite/       SQLite connection, migrations, metadata, health, lifecycle/cognitive stores, backup engine (VACUUM INTO, staged verified restore, exclusive install)
 migrations/                    embedded versioned SQL migrations (0001_init, 0002_lifecycle_core, 0003_cognitive_state, 0004_cognitive_runtime)
 .github/workflows/ci.yml       formatting, vet, tests, build and cross-compile CI
@@ -321,3 +411,4 @@ Design documents:
 - [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md) — specification analysis, package boundaries, SQLite and MCP strategy, milestones, testing, risks.
 - [`docs/TECHNICAL_DECISIONS.md`](docs/TECHNICAL_DECISIONS.md) — verified dependency choices, licenses, configuration, storage, lifecycle and backup decisions.
 - [`docs/PHASE5_DESIGN.md`](docs/PHASE5_DESIGN.md) — MCP server tool contracts, go-sdk facts and test matrix.
+- [`docs/PHASE6_DESIGN.md`](docs/PHASE6_DESIGN.md) — Claude Code / Codex hook adapters, redaction and capture policy, Skill and installation notes.

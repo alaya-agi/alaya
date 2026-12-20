@@ -107,7 +107,8 @@ func NewRootCommand(opts Options) *cobra.Command {
 			"database backup/restore. Phase 3 adds the cognitive state layer\n" +
 			"(experiences, memories, knowledge, Seeds), proposal review and Seed\n" +
 			"inspection. Phase 4 adds retrieval, context projection and Seed\n" +
-			"activation recording. Phase 5 adds the MCP server over stdio.",
+			"activation recording. Phase 5 adds the MCP server over stdio. Phase 6 adds\n" +
+			"Claude Code and Codex lifecycle hook capture (alaya hook) and the Agent Skill.",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -132,6 +133,7 @@ func NewRootCommand(opts Options) *cobra.Command {
 		newContextCmd(e),
 		newActivationCmd(e),
 		newServeCmd(e),
+		newHookCmd(e),
 		newBackupCmd(e),
 	)
 	return root

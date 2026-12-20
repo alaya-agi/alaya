@@ -32,6 +32,13 @@ func (e *env) openExistingRuntime(ctx context.Context) (*app.Runtime, error) {
 	if err != nil {
 		return nil, err
 	}
+	return e.openRuntimeFrom(ctx, loaded, logger)
+}
+
+// openRuntimeFrom opens an existing database using already loaded config and
+// logger, applying the same uninitialized and pending-migration guards as
+// openExistingRuntime.
+func (e *env) openRuntimeFrom(ctx context.Context, loaded *config.Loaded, logger *slog.Logger) (*app.Runtime, error) {
 	rt := app.New(loaded, logger)
 	if err := rt.OpenDatabase(ctx, false); err != nil {
 		if errors.Is(err, sqlite.ErrNotExist) {
