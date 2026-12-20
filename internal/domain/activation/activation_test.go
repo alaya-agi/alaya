@@ -1,7 +1,6 @@
 package activation_test
 
 import (
-	"errors"
 	"math"
 	"strings"
 	"testing"
@@ -96,9 +95,20 @@ func TestActivationScoreBounds(t *testing.T) {
 			if !tc.ok && err == nil {
 				t.Fatal("expected validation error")
 			}
-			if !tc.ok && !errors.Is(err, err) {
-				t.Fatalf("unexpected error identity: %v", err)
-			}
 		})
+	}
+}
+
+func TestActivationNormalizeCopiesMetadata(t *testing.T) {
+	a := validActivation()
+	src := a.Metadata
+	a.Normalize()
+	if len(a.Metadata) != 1 || a.Metadata["source"] != "test" {
+		t.Fatalf("normalized metadata = %v", a.Metadata)
+	}
+	src["source"] = "mutated"
+	src["extra"] = "x"
+	if len(a.Metadata) != 1 || a.Metadata["source"] != "test" {
+		t.Errorf("normalized metadata aliases caller map: %v", a.Metadata)
 	}
 }

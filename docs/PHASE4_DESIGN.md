@@ -251,8 +251,9 @@ func (s *Service) BuildContext(ctx, req ContextRequest) (cogcontext.CognitiveCon
 2. **Knowledge:** candidate knowledge = `supported`/`validated`, matching **any** unit,
    scored with the knowledge formula, kept when `relevance >= 0.25`; top
    `KnowledgeLimit`.
-3. **Seeds:** load active Seeds (`status = active`; candidates/validated are never
-   activated in Phase 4). For each Seed:
+3. **Seeds:** load all active Seeds (`status = active`; `Store.ListActiveSeeds` has no
+   list limit, so very large Seed sets are never silently truncated; candidates/validated
+   are never activated in Phase 4). For each Seed:
    - `applicabilityTerms` = whitespace/punctuation-split lowercase terms of
      `seed.Applicability`, deduped.
    - No applicability terms → applicable, `fit = 0.5` (broad applicability).
@@ -279,10 +280,12 @@ func (s *Service) BuildContext(ctx, req ContextRequest) (cogcontext.CognitiveCon
    - Seed: `name` + `disposition` + `rationale`
    Include an item only if `used + itemLen <= MaxChars`, otherwise skip it and
    continue with the next item; skipped items are counted.
-5. **Activation recording:** after budget trimming, every included Seed activation is
-   persisted in one `Store.Transaction` via `Tx.RecordActivation`; the returned
-   projection carries `activation_id`. Seeds themselves are never modified (no counters,
-   no status/score changes). Memory/Knowledge retrieval writes nothing.
+5. **Activation recording:** after budget trimming, the projection is built, normalized
+   and validated first; only then is every included Seed activation persisted in one
+   `Store.Transaction` via `Tx.RecordActivation`, and the returned projection carries
+   `activation_id`. A validation failure therefore writes no activation rows. Seeds
+   themselves are never modified (no counters, no status/score changes). Memory/Knowledge
+   retrieval writes nothing.
 6. **Uncertainties** (deterministic order, deduped):
    - if any Seed is projected: `seed activation is contextual and does not establish
      causal contribution`;
@@ -320,6 +323,7 @@ ignored. `Service` keeps the same sentinel errors (`ErrNotFound` etc.).
 ```go
 FindMemories(ctx, MemoryRetrieval) ([]memory.Memory, error)
 FindKnowledge(ctx, KnowledgeRetrieval) ([]knowledge.Knowledge, error)
+ListActiveSeeds(ctx) ([]seed.Seed, error)
 ListActivations(ctx, ActivationFilter) ([]activation.Activation, error)
 ```
 
@@ -349,8 +353,11 @@ type KnowledgeRetrieval struct {
   joined with `AND` (`MatchAll`) or `OR`, plus `ORDER BY created_at DESC, id ASC`.
 - Rows are decoded with the existing scanners; provenance is loaded for every hit using
   the existing join-table queries.
-- `RecordActivation` validates? The service validates via `activation.Validate` before
-  calling; the SQLite insert enforces FK (`seed_id` → `seeds`) and CHECK constraints.
+- `RecordActivation` relies on service-side validation (the service validates via
+  `activation.Validate` before calling); the SQLite insert enforces FK (`seed_id` →
+  `seeds`) and CHECK constraints.
+- `ListActiveSeeds` returns every `status = 'active'` Seed with no `LIMIT` (used by
+  context projection); ordinary `ListSeeds` keeps its default-50 / max-1000 cap.
 - `ListActivations` filters `seed_id = ?` / `task_id = ?`, orders `created_at DESC,
   id DESC`, `LIMIT ?` (default 50 / max 1000).
 
@@ -424,7 +431,8 @@ All new commands reuse `withCognitiveRuntime` (initialized DB, no pending migrat
 ## 9. Test matrix
 
 - **Domain unit tests:** `activation.Activation` normalization/validation (required
-  fields, score bounds, NaN/Inf, metadata copy); `cogcontext.CognitiveContext`
+  fields, score bounds, NaN/Inf, `Normalize` copies metadata into a fresh map);
+  `cogcontext.CognitiveContext`
   validation/normalization (required task/time, duplicate IDs, provenance requirements,
   score bounds), JSON round-trip with `omitempty`.
 - **SQLite migration test `0004`:** upgrade `0002` → current applies `0003` and `0004`
@@ -440,6 +448,11 @@ All new commands reuse `withCognitiveRuntime` (initialized DB, no pending migrat
     explicit candidate), exact ID, phrase bonus, provenance loaded.
   - `queryUnits` unit tests: English, punctuation, Chinese bigrams, mixed CJK/ASCII,
     single Han rune, dedupe/order.
+  - Tie-breaks asserted directly on real SQLite (`TestRetrievalTieBreaksByID`):
+    equal relevance and equal `created_at` order Memories/Knowledge by ID ASC, and
+    Seeds with equal activation/relevance/`created_at` order by ID ASC;
+    `ListActiveSeeds` returns all active Seeds past the default list cap (55 active +
+    1 candidate, `TestListActiveSeedsHasNoLimit`).
 - **Context integration tests:**
   - Retrieves relevant active memories/knowledge and applicable active Seeds for a new
     task (task row need not exist); excludes archived/superseded/candidate/rejected

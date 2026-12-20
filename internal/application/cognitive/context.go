@@ -54,10 +54,11 @@ type seedCandidate struct {
 	rationale  string
 }
 
-// BuildContext projects relevant Memories and Knowledge together with
-// applicable active Seeds for the task, records every projected Seed activation
-// in one transaction, and returns the projection with provenance and explicit
-// uncertainties. It never modifies Seed rows.
+// BuildContext projects relevant Memories and Knowledge together with every
+// applicable active Seed for the task (all active Seeds are considered, without
+// a list limit), validates the projection, records every projected Seed
+// activation in one transaction, and returns the projection with provenance
+// and explicit uncertainties. It never modifies Seed rows.
 func (s *Service) BuildContext(ctx context.Context, req ContextRequest) (cogcontext.CognitiveContext, error) {
 	if err := ctx.Err(); err != nil {
 		return cogcontext.CognitiveContext{}, err
@@ -96,7 +97,7 @@ func (s *Service) BuildContext(ctx context.Context, req ContextRequest) (cogcont
 		knHits = knHits[:req.KnowledgeLimit]
 	}
 
-	seeds, err := s.store.ListSeeds(ctx, SeedFilter{Status: seed.StatusActive, Limit: maxListLimit})
+	seeds, err := s.store.ListActiveSeeds(ctx)
 	if err != nil {
 		return cogcontext.CognitiveContext{}, err
 	}
@@ -162,41 +163,27 @@ func (s *Service) BuildContext(ctx context.Context, req ContextRequest) (cogcont
 	}
 
 	seedRefs := make([]cogcontext.SeedActivation, 0, len(includedSeeds))
-	if len(includedSeeds) > 0 {
-		records := make([]activation.Activation, 0, len(includedSeeds))
-		for _, cand := range includedSeeds {
-			rec := activation.Activation{
-				ID:              s.newID(),
-				SeedID:          cand.seed.ID,
-				TaskID:          req.TaskID,
-				AgentID:         req.AgentID,
-				SessionID:       req.SessionID,
-				Relevance:       cand.relevance,
-				Activation:      cand.activation,
-				Rationale:       cand.rationale,
-				TaskDescription: req.TaskDescription,
-				Context:         req.WorkingContext,
-				CreatedAt:       now,
-			}
-			rec.Normalize()
-			if err := rec.Validate(); err != nil {
-				return cogcontext.CognitiveContext{}, err
-			}
-			records = append(records, rec)
+	records := make([]activation.Activation, 0, len(includedSeeds))
+	for _, cand := range includedSeeds {
+		rec := activation.Activation{
+			ID:              s.newID(),
+			SeedID:          cand.seed.ID,
+			TaskID:          req.TaskID,
+			AgentID:         req.AgentID,
+			SessionID:       req.SessionID,
+			Relevance:       cand.relevance,
+			Activation:      cand.activation,
+			Rationale:       cand.rationale,
+			TaskDescription: req.TaskDescription,
+			Context:         req.WorkingContext,
+			CreatedAt:       now,
 		}
-		if err := s.store.Transaction(ctx, func(tx Tx) error {
-			for _, rec := range records {
-				if err := tx.RecordActivation(ctx, rec); err != nil {
-					return err
-				}
-			}
-			return nil
-		}); err != nil {
+		rec.Normalize()
+		if err := rec.Validate(); err != nil {
 			return cogcontext.CognitiveContext{}, err
 		}
-		for i, cand := range includedSeeds {
-			seedRefs = append(seedRefs, seedReference(cand, records[i].ID))
-		}
+		records = append(records, rec)
+		seedRefs = append(seedRefs, seedReference(cand, rec.ID))
 	}
 
 	uncertainties := make([]string, 0, 4)
@@ -230,6 +217,20 @@ func (s *Service) BuildContext(ctx context.Context, req ContextRequest) (cogcont
 	out.Normalize()
 	if err := out.Validate(); err != nil {
 		return cogcontext.CognitiveContext{}, err
+	}
+	// Projection is fully validated before any activation row is written, so a
+	// validation failure never leaves committed activations behind.
+	if len(records) > 0 {
+		if err := s.store.Transaction(ctx, func(tx Tx) error {
+			for _, rec := range records {
+				if err := tx.RecordActivation(ctx, rec); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return cogcontext.CognitiveContext{}, err
+		}
 	}
 	s.logger.Info("context built",
 		"task_id", req.TaskID,

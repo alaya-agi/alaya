@@ -95,8 +95,9 @@ func (r *Runtime) EventIngestion() (*lifecycle.IngestionService, error) {
 	}), nil
 }
 
-// Cognitive returns the cognitive-state service (proposals, review and Seed
-// inspection) backed by the open database.
+// Cognitive returns the cognitive application service (proposals, review,
+// Seed inspection, retrieval, context projection and activation records)
+// backed by the open database.
 func (r *Runtime) Cognitive() (*cognitive.Service, error) {
 	if r.db == nil {
 		return nil, errors.New("app: database is not open")

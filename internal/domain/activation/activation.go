@@ -29,7 +29,8 @@ type Activation struct {
 	Metadata        map[string]string `json:"metadata,omitempty"`
 }
 
-// Normalize trims text fields and converts the timestamp to UTC.
+// Normalize trims text fields, converts the timestamp to UTC and copies
+// metadata so the normalized record does not share the caller's map.
 func (a *Activation) Normalize() {
 	a.ID = strings.TrimSpace(a.ID)
 	a.SeedID = strings.TrimSpace(a.SeedID)
@@ -40,6 +41,13 @@ func (a *Activation) Normalize() {
 	a.TaskDescription = strings.TrimSpace(a.TaskDescription)
 	a.Context = strings.TrimSpace(a.Context)
 	a.CreatedAt = a.CreatedAt.UTC()
+	if a.Metadata != nil {
+		metadata := make(map[string]string, len(a.Metadata))
+		for k, v := range a.Metadata {
+			metadata[k] = v
+		}
+		a.Metadata = metadata
+	}
 }
 
 // Validate checks the activation invariants and reports every problem at once.

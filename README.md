@@ -85,7 +85,7 @@ ALAYA status
   version:        0.1.0
   data directory: C:\Users\me\AppData\Roaming\alaya (default)
   config file:    C:\Users\me\AppData\Roaming\alaya\config.yaml (default, loaded)
-  database:       C:\Users\me\AppData\Roaming\alaya\alaya.db (ok, 32.0 KiB)
+  database:       C:\Users\me\AppData\Roaming\alaya\alaya.db (ok, 360.0 KiB)
   sqlite:         3.54.1 (journal: wal, foreign keys: on)
   schema:         version 4 (up to date)
   instance:       5c2c2a7e-... (initialized 2026-12-18T08:30:37Z)
@@ -94,7 +94,7 @@ ALAYA status
 [ OK ] config: loaded C:\Users\me\AppData\Roaming\alaya\config.yaml
 [ OK ] runtime: windows/amd64, go1.26.0
 [ OK ] data directory: C:\Users\me\AppData\Roaming\alaya is writable
-[ OK ] database: connected to C:\Users\me\AppData\Roaming\alaya\alaya.db (SQLite 3.54.1, 32.0 KiB)
+[ OK ] database: connected to C:\Users\me\AppData\Roaming\alaya\alaya.db (SQLite 3.54.1, 360.0 KiB)
 [ OK ] foreign keys: enforced on this connection
 [ OK ] journal mode: wal
 [ OK ] referential integrity: no foreign key violations
@@ -112,7 +112,7 @@ ID                                    TYPE              AGENT    SESSION    TASK
 Backup created
   file:           C:\Users\me\AppData\Roaming\alaya\backups\alaya-20260201T100500Z-1a2b3c4d.db
   schema version: 4 (up to date)
-  size:           32.0 KiB
+  size:           360.0 KiB
   integrity:      ok
 ```
 

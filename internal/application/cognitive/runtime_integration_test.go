@@ -3,6 +3,7 @@ package cognitive_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -722,5 +723,86 @@ func TestActivationListingAndIsolation(t *testing.T) {
 	limited, err := f.env.svc.ListActivations(ctx, cognitive.ActivationFilter{Limit: 1})
 	if err != nil || len(limited) != 1 {
 		t.Errorf("limited activations = %d, err = %v", len(limited), err)
+	}
+}
+
+func TestRetrievalTieBreaksByID(t *testing.T) {
+	f := newRuntimeFixture(t)
+	ctx := context.Background()
+
+	// Identical relevance and creation time: ordering falls back to ID ASC.
+	f.addMemory(memoryFixture{ID: "mem-b", Content: "parser tie break", Summary: "same summary", CreatedAt: f.base})
+	f.addMemory(memoryFixture{ID: "mem-a", Content: "parser tie break", Summary: "same summary", CreatedAt: f.base})
+	memHits, err := f.env.svc.SearchMemories(ctx, cognitive.MemorySearchFilter{Query: "parser tie break"})
+	if err != nil {
+		t.Fatalf("search memories: %v", err)
+	}
+	if len(memHits) != 2 || memHits[0].Memory.ID != "mem-a" || memHits[1].Memory.ID != "mem-b" {
+		t.Fatalf("memory tie-break = %+v", memHits)
+	}
+	if !closeEnough(memHits[0].Relevance, memHits[1].Relevance) {
+		t.Fatalf("memory relevances differ: %v vs %v", memHits[0].Relevance, memHits[1].Relevance)
+	}
+
+	f.addKnowledge(knowledgeFixture{ID: "kn-b", Title: "Parser tie", Claim: "same claim", Status: "supported", Confidence: 0.7, CreatedAt: f.base})
+	f.addKnowledge(knowledgeFixture{ID: "kn-a", Title: "Parser tie", Claim: "same claim", Status: "supported", Confidence: 0.7, CreatedAt: f.base})
+	knHits, err := f.env.svc.SearchKnowledge(ctx, cognitive.KnowledgeSearchFilter{Query: "parser tie"})
+	if err != nil {
+		t.Fatalf("search knowledge: %v", err)
+	}
+	if len(knHits) != 2 || knHits[0].Knowledge.ID != "kn-a" || knHits[1].Knowledge.ID != "kn-b" {
+		t.Fatalf("knowledge tie-break = %+v", knHits)
+	}
+	if !closeEnough(knHits[0].Relevance, knHits[1].Relevance) {
+		t.Fatalf("knowledge relevances differ: %v vs %v", knHits[0].Relevance, knHits[1].Relevance)
+	}
+
+	for _, id := range []string{"seed-b", "seed-a"} {
+		f.addSeed(seedFixture{
+			ID: id, Name: "Parser routine", Description: "parser tie", Disposition: "Check parser",
+			Applicability: "parser", Strength: 0.8, Confidence: 0.6, Maturity: 0.7, CreatedAt: f.base,
+		})
+	}
+	out, err := f.env.svc.BuildContext(ctx, cognitive.ContextRequest{TaskID: "task-tie", TaskDescription: "parser tie break"})
+	if err != nil {
+		t.Fatalf("BuildContext: %v", err)
+	}
+	if len(out.Seeds) != 2 || out.Seeds[0].SeedID != "seed-a" || out.Seeds[1].SeedID != "seed-b" {
+		t.Fatalf("seed tie-break = %+v", out.Seeds)
+	}
+	if !closeEnough(out.Seeds[0].Activation, out.Seeds[1].Activation) || !closeEnough(out.Seeds[0].Relevance, out.Seeds[1].Relevance) {
+		t.Fatalf("seed scores differ: %+v", out.Seeds)
+	}
+}
+
+func TestListActiveSeedsHasNoLimit(t *testing.T) {
+	f := newRuntimeFixture(t)
+	ctx := context.Background()
+	for i := 0; i < 55; i++ {
+		f.addSeed(seedFixture{
+			ID: fmt.Sprintf("seed-%02d", i), Name: "Plan first", Description: "Decide approach",
+			Disposition: "Prepare early", Applicability: "parser", Strength: 0.5, Confidence: 0.5, Maturity: 0.5,
+		})
+	}
+	f.addSeed(seedFixture{
+		ID: "seed-candidate", Name: "Candidate", Description: "Decide approach",
+		Disposition: "Prepare early", Applicability: "parser", Status: "candidate",
+		Strength: 0.5, Confidence: 0.5, Maturity: 0.5,
+	})
+
+	// Ordinary Seed listings stay capped (default 50), while context
+	// projection must see every active Seed.
+	limited, err := f.env.store.ListSeeds(ctx, cognitive.SeedFilter{Status: "active"})
+	if err != nil || len(limited) != 50 {
+		t.Fatalf("default active seed listing = %d, err = %v", len(limited), err)
+	}
+	all, err := f.env.store.ListActiveSeeds(ctx)
+	if err != nil || len(all) != 55 {
+		t.Fatalf("ListActiveSeeds = %d, err = %v", len(all), err)
+	}
+	for _, sd := range all {
+		if string(sd.Status) != "active" {
+			t.Errorf("ListActiveSeeds returned non-active seed %q (%s)", sd.ID, sd.Status)
+		}
 	}
 }

@@ -1,7 +1,8 @@
-// Package cognitive implements Phase 3 application services for the
-// authoritative cognitive state: proposal submission and review (approval or
-// rejection), provenance-checked creation of Experience, Memory, Knowledge and
-// Seed records, and read-side inspection of proposals and Seeds.
+// Package cognitive implements the cognitive application services: proposal
+// submission and review (approval or rejection), provenance-checked creation
+// of Experience, Memory, Knowledge and Seed records, read-side inspection of
+// proposals and Seeds, rule-based Memory/Knowledge retrieval, cognitive
+// context projection for a task, and persisted Seed activation records.
 //
 // Persistence is accessed through the Store/Tx ports declared here; adapters
 // such as internal/storage/sqlite implement them. This package never imports
@@ -59,6 +60,9 @@ type Store interface {
 	GetProposal(ctx context.Context, id string) (*governance.CognitiveProposal, error)
 
 	ListSeeds(ctx context.Context, filter SeedFilter) ([]seed.Seed, error)
+	// ListActiveSeeds returns every Seed whose status is active. Context
+	// projection uses it to consider all active Seeds without a list limit.
+	ListActiveSeeds(ctx context.Context) ([]seed.Seed, error)
 	GetSeed(ctx context.Context, id string) (*seed.Seed, error)
 
 	GetExperience(ctx context.Context, id string) (*experience.Experience, error)

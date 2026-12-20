@@ -102,7 +102,17 @@ func (s *CognitiveStore) ListSeeds(ctx context.Context, filter cognitive.SeedFil
 	}
 	query += " ORDER BY created_at DESC, id DESC LIMIT ?"
 	args = append(args, normalizeStoreLimit(filter.Limit))
+	return s.querySeeds(ctx, query, args...)
+}
 
+// ListActiveSeeds returns every active Seed. Context projection must consider
+// all of them, so this query deliberately has no LIMIT.
+func (s *CognitiveStore) ListActiveSeeds(ctx context.Context) ([]seed.Seed, error) {
+	query := seedSelectColumns + " FROM seeds WHERE status = ? ORDER BY created_at DESC, id DESC"
+	return s.querySeeds(ctx, query, string(seed.StatusActive))
+}
+
+func (s *CognitiveStore) querySeeds(ctx context.Context, query string, args ...any) ([]seed.Seed, error) {
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list seeds: %w", err)
