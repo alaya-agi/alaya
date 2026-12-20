@@ -178,8 +178,9 @@ Tables: `experiences`, `experience_source_events`, `memories`,
 `seed_source_knowledge`, `proposals`, `cognitive_transitions`, `audit_logs`.
 
 - Fixed-width UTC timestamp layout, JSON `TEXT` for arrays/metadata, CHECK
-  constraints on all status/type enums and `[0,1]` scores, `reviewed_at`
-  nullable.
+  constraints on entity status/type enums and `[0,1]` scores,
+  `reviewed_at` nullable. (`cognitive_transitions.from_status`/`to_status` are
+  free-form history snapshots and are deliberately not CHECK-constrained.)
 - Indexes: entity task/type/status/created lookups, proposal status/type/task,
   transition and audit `(entity_type, entity_id, created_at)` plus created/action
   lookups, and reverse provenance lookups.
