@@ -116,6 +116,83 @@ func (e *testEnv) session(id string) session.Session {
 	return session.Session{}
 }
 
+func TestRawPayloadRetentionPurgesOnlyExpiredRawEvents(t *testing.T) {
+	env := newTestEnvWithOptions(t, lifecycle.IngestionOptions{
+		PreserveRawPayloads: true,
+		RawRetentionDays:    30,
+	})
+	ctx := context.Background()
+	old := baseEvent()
+	old.ID = "evt-old-raw"
+	old.RawEvent = json.RawMessage(`{"secret":"old-raw"}`)
+	env.mustIngest(old)
+	cutoff := time.Now().UTC().Add(-60 * 24 * time.Hour).Format("2006-01-02T15:04:05.000000000Z")
+	if _, err := env.db.ExecContext(ctx, `UPDATE events SET created_at = ? WHERE id = ?`, cutoff, old.ID); err != nil {
+		t.Fatalf("age event: %v", err)
+	}
+
+	fresh := baseEvent()
+	fresh.ID = "evt-fresh-raw"
+	fresh.OccurredAt = at(10, 5)
+	fresh.RawEvent = json.RawMessage(`{"secret":"fresh-raw"}`)
+	fresh.IdempotencyKey = "evt-fresh-raw"
+	if res := env.mustIngest(fresh); res.Duplicate {
+		t.Fatal("fresh event unexpectedly duplicate")
+	}
+
+	items := env.events(lifecycle.EventFilter{Limit: 100})
+	byID := make(map[string]event.LifecycleEvent, len(items))
+	for _, item := range items {
+		byID[item.ID] = item
+	}
+	aged, ok := byID[old.ID]
+	if !ok {
+		t.Fatalf("aged event missing: %+v", items)
+	}
+	if len(aged.RawEvent) != 0 {
+		t.Errorf("aged raw_event = %s, want purged", aged.RawEvent)
+	}
+	if string(aged.Payload) != `{"prompt":"hello"}` {
+		t.Errorf("aged normalized payload = %s, want preserved", aged.Payload)
+	}
+	kept, ok := byID[fresh.ID]
+	if !ok {
+		t.Fatalf("fresh event missing: %+v", items)
+	}
+	if string(kept.RawEvent) != `{"secret":"fresh-raw"}` {
+		t.Errorf("fresh raw_event = %s, want preserved", kept.RawEvent)
+	}
+
+	// Retention disabled (default) never clears stored raw payloads.
+	noRetention := newTestEnv(t)
+	evt := baseEvent()
+	evt.ID = "evt-no-retention"
+	evt.RawEvent = json.RawMessage(`{"secret":"keep"}`)
+	evt.IdempotencyKey = "evt-no-retention"
+	noRetention.mustIngest(evt)
+	if _, err := noRetention.db.ExecContext(ctx, `UPDATE events SET created_at = ? WHERE id = ?`, cutoff, evt.ID); err != nil {
+		t.Fatalf("age no-retention event: %v", err)
+	}
+	next := baseEvent()
+	next.ID = "evt-next"
+	next.OccurredAt = at(10, 10)
+	next.IdempotencyKey = "evt-next"
+	noRetention.mustIngest(next)
+	got := noRetention.events(lifecycle.EventFilter{EventType: string(event.EventPromptSubmitted), Limit: 100})
+	found := false
+	for _, item := range got {
+		if item.ID == evt.ID {
+			found = true
+			if string(item.RawEvent) != `{"secret":"keep"}` {
+				t.Errorf("raw_event cleared with retention disabled: %s", item.RawEvent)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no-retention event missing")
+	}
+}
+
 func TestIngestPersistsDomainAndLifecycle(t *testing.T) {
 	env := newTestEnv(t)
 	ctx := context.Background()

@@ -2,6 +2,7 @@
 /alaya
 /alaya.exe
 /bin/
+/build/
 
 # Go test artifacts
 *.test

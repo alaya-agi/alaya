@@ -100,7 +100,9 @@ func registerTools(server *sdk.Server, h *handlers) {
 		Name: ToolGetContext,
 		Description: "Retrieve relevant cognitive context for a task: matching Memories, Knowledge and " +
 			"applicable active Seeds with relevance, provenance and uncertainties. Also records one Seed " +
-			"activation row per projected Seed. Describe the task in task_description.",
+			"activation row per projected Seed. Describe the task in task_description. Per-section limits " +
+			"default to 5/5/3; runtime.max_context_items and runtime.max_context_tokens configure the total " +
+			"item cap and projected text budget.",
 		Annotations: additive,
 	}, h.getContext)
 
@@ -131,7 +133,8 @@ func registerTools(server *sdk.Server, h *handlers) {
 	sdk.AddTool(server, &sdk.Tool{
 		Name: ToolSearchKnowledge,
 		Description: "Search structured Knowledge by full-text query (all terms must match). Returns ranked " +
-			"results with relevance and provenance. Default statuses are supported and validated; default limit is 10.",
+			"results with relevance and provenance. Default statuses are supported and validated (validated " +
+			"only when governance.require_knowledge_review is enabled); default limit is 10.",
 		Annotations: readOnly,
 	}, h.searchKnowledge)
 

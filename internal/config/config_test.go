@@ -126,7 +126,8 @@ func TestLoadFromFileResolvesPaths(t *testing.T) {
 		"  raw_payloads: true",
 		"  retention_days: 30",
 		"governance:",
-		"  require_seed_approval: false",
+		"  require_seed_approval: true",
+		"  require_knowledge_review: true",
 		"logging:",
 		"  level: debug",
 		"  format: json",
@@ -154,8 +155,8 @@ func TestLoadFromFileResolvesPaths(t *testing.T) {
 	if !cfg.Capture.ToolDetails || !cfg.Capture.RawPayloads || cfg.Capture.RetentionDays != 30 {
 		t.Errorf("capture = %+v", cfg.Capture)
 	}
-	if cfg.Governance.RequireSeedApproval {
-		t.Error("RequireSeedApproval should be false")
+	if !cfg.Governance.RequireSeedApproval || !cfg.Governance.RequireKnowledgeReview {
+		t.Errorf("governance = %+v", cfg.Governance)
 	}
 	if cfg.Logging.Level != "debug" || cfg.Logging.Format != FormatJSON {
 		t.Errorf("logging = %+v", cfg.Logging)
@@ -322,6 +323,7 @@ func TestValidationErrors(t *testing.T) {
 		{"retention", "version: 1\ncapture:\n  retention_days: -1\n", "capture.retention_days"},
 		{"context items", "version: 1\nruntime:\n  max_context_items: -1\n", "runtime.max_context_items"},
 		{"context tokens", "version: 1\nruntime:\n  max_context_tokens: -1\n", "runtime.max_context_tokens"},
+		{"seed approval disabled", "version: 1\ngovernance:\n  require_seed_approval: false\n", "governance.require_seed_approval: must be true"},
 		{"unknown key", "version: 1\nbogus: 1\n", "bogus"},
 		{"malformed", "version: [1\n", "parse yaml"},
 		{"multiple documents", "version: 1\n---\nlogging:\n  level: debug\n", "multiple YAML documents"},

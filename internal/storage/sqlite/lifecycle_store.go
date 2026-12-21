@@ -473,6 +473,20 @@ func (t *lifecycleTx) FindEventByID(ctx context.Context, id string) (*event.Life
 	return getEvent(ctx, t.tx, "id", id)
 }
 
+func (t *lifecycleTx) PurgeRawPayloads(ctx context.Context, before time.Time) (int64, error) {
+	res, err := t.tx.ExecContext(ctx,
+		`UPDATE events SET raw_event = NULL WHERE raw_event IS NOT NULL AND created_at < ?`,
+		formatTimestamp(before))
+	if err != nil {
+		return 0, fmt.Errorf("purge raw payloads before %s: %w", formatTimestamp(before), err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("count purged raw payloads: %w", err)
+	}
+	return n, nil
+}
+
 func (t *lifecycleTx) InsertEvent(ctx context.Context, e event.LifecycleEvent) error {
 	metadata, err := encodeMetadata(e.Metadata)
 	if err != nil {

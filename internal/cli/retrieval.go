@@ -144,7 +144,7 @@ func newKnowledgeSearchCmd(e *env) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&query, "query", "", "full-text query (all terms must match)")
 	cmd.Flags().StringArrayVar(&ids, "id", nil, "exact knowledge ID (repeatable)")
-	cmd.Flags().StringArrayVar(&statuses, "status", nil, "status filter: candidate, supported, validated, rejected, deprecated (repeatable; default supported and validated)")
+	cmd.Flags().StringArrayVar(&statuses, "status", nil, "status filter: candidate, supported, validated, rejected, deprecated (repeatable; default supported and validated, or validated only when governance.require_knowledge_review is enabled)")
 	cmd.Flags().StringArrayVar(&metaFlags, "meta", nil, "metadata filter key=value (repeatable, all must match)")
 	cmd.Flags().IntVar(&limit, "limit", 10, "maximum number of knowledge items to show (max 100)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output JSON")
@@ -251,10 +251,10 @@ func newContextBuildCmd(e *env) *cobra.Command {
 	cmd.Flags().StringVar(&req.WorkingContext, "context", "", "optional current working context")
 	cmd.Flags().StringVar(&req.AgentID, "agent", "", "optional agent ID")
 	cmd.Flags().StringVar(&req.SessionID, "session", "", "optional session ID")
-	cmd.Flags().IntVar(&req.MemoryLimit, "memory-limit", 5, "maximum Memories to project (max 50)")
-	cmd.Flags().IntVar(&req.KnowledgeLimit, "knowledge-limit", 5, "maximum Knowledge items to project (max 50)")
-	cmd.Flags().IntVar(&req.SeedLimit, "seed-limit", 3, "maximum Seeds to activate and record (max 50)")
-	cmd.Flags().IntVar(&req.MaxChars, "max-chars", 4000, "projected text character budget (max 100000)")
+	cmd.Flags().IntVar(&req.MemoryLimit, "memory-limit", 0, "maximum Memories to project (max 50; 0 uses default 5)")
+	cmd.Flags().IntVar(&req.KnowledgeLimit, "knowledge-limit", 0, "maximum Knowledge items to project (max 50; 0 uses default 5)")
+	cmd.Flags().IntVar(&req.SeedLimit, "seed-limit", 0, "maximum Seeds to activate and record (max 50; 0 uses default 3)")
+	cmd.Flags().IntVar(&req.MaxChars, "max-chars", 0, "projected text budget in runes (0 uses runtime.max_context_tokens; max 100000)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output JSON")
 	return cmd
 }

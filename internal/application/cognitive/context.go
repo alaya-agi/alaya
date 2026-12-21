@@ -22,6 +22,7 @@ const (
 	contextDefaultSeedLimit      = 3
 	contextDefaultMaxChars       = 4000
 	contextMaxSectionLimit       = 50
+	contextMaxItemsLimit         = contextMaxSectionLimit * 3
 	contextMaxCharsLimit         = 100000
 )
 
@@ -63,7 +64,7 @@ func (s *Service) BuildContext(ctx context.Context, req ContextRequest) (cogcont
 	if err := ctx.Err(); err != nil {
 		return cogcontext.CognitiveContext{}, err
 	}
-	req, err := normalizeContextRequest(req)
+	req, err := s.normalizeContextRequest(req)
 	if err != nil {
 		return cogcontext.CognitiveContext{}, err
 	}
@@ -87,8 +88,11 @@ func (s *Service) BuildContext(ctx context.Context, req ContextRequest) (cogcont
 		memHits = memHits[:req.MemoryLimit]
 	}
 
-	knHits, err := s.knowledgeHits(ctx, matchText, units, false,
-		[]string{string(knowledge.StatusSupported), string(knowledge.StatusValidated)}, nil)
+	knStatuses := []string{string(knowledge.StatusSupported), string(knowledge.StatusValidated)}
+	if s.requireKnowledgeReview {
+		knStatuses = []string{string(knowledge.StatusValidated)}
+	}
+	knHits, err := s.knowledgeHits(ctx, matchText, units, false, knStatuses, nil)
 	if err != nil {
 		return cogcontext.CognitiveContext{}, err
 	}
@@ -124,16 +128,23 @@ func (s *Service) BuildContext(ctx context.Context, req ContextRequest) (cogcont
 		seedCands = seedCands[:req.SeedLimit]
 	}
 
-	used, omitted := 0, 0
+	used, omitted, admitted := 0, 0, 0
+	withinLimits := func(cost int) bool {
+		if s.maxContextItems > 0 && admitted >= s.maxContextItems {
+			return false
+		}
+		return used+cost <= req.MaxChars
+	}
 	memRefs := make([]cogcontext.MemoryReference, 0, len(memHits))
 	for _, hit := range memHits {
 		m := hit.Memory
 		cost := utf8.RuneCountInString(m.Content) + utf8.RuneCountInString(m.Summary)
-		if used+cost > req.MaxChars {
+		if !withinLimits(cost) {
 			omitted++
 			continue
 		}
 		used += cost
+		admitted++
 		memRefs = append(memRefs, memoryReference(m, hit.Relevance))
 	}
 
@@ -141,11 +152,12 @@ func (s *Service) BuildContext(ctx context.Context, req ContextRequest) (cogcont
 	for _, hit := range knHits {
 		k := hit.Knowledge
 		cost := utf8.RuneCountInString(k.Title) + utf8.RuneCountInString(k.Claim)
-		if used+cost > req.MaxChars {
+		if !withinLimits(cost) {
 			omitted++
 			continue
 		}
 		used += cost
+		admitted++
 		knRefs = append(knRefs, knowledgeReference(k, hit.Relevance))
 	}
 
@@ -154,11 +166,12 @@ func (s *Service) BuildContext(ctx context.Context, req ContextRequest) (cogcont
 		cost := utf8.RuneCountInString(cand.seed.Name) +
 			utf8.RuneCountInString(cand.seed.Disposition) +
 			utf8.RuneCountInString(cand.rationale)
-		if used+cost > req.MaxChars {
+		if !withinLimits(cost) {
 			omitted++
 			continue
 		}
 		used += cost
+		admitted++
 		includedSeeds = append(includedSeeds, cand)
 	}
 
@@ -268,7 +281,15 @@ func (s *Service) ListActivations(ctx context.Context, filter ActivationFilter) 
 	return items, nil
 }
 
+func (s *Service) normalizeContextRequest(in ContextRequest) (ContextRequest, error) {
+	return normalizeContextRequestWithDefault(in, s.defaultMaxChars)
+}
+
 func normalizeContextRequest(in ContextRequest) (ContextRequest, error) {
+	return normalizeContextRequestWithDefault(in, contextDefaultMaxChars)
+}
+
+func normalizeContextRequestWithDefault(in ContextRequest, defaultMaxChars int) (ContextRequest, error) {
 	in.TaskID = strings.TrimSpace(in.TaskID)
 	if in.TaskID == "" {
 		return in, errors.New("task_id is required")
@@ -283,7 +304,7 @@ func normalizeContextRequest(in ContextRequest) (ContextRequest, error) {
 	in.MemoryLimit = normalizeContextSectionLimit(in.MemoryLimit, contextDefaultMemoryLimit)
 	in.KnowledgeLimit = normalizeContextSectionLimit(in.KnowledgeLimit, contextDefaultKnowledgeLimit)
 	in.SeedLimit = normalizeContextSectionLimit(in.SeedLimit, contextDefaultSeedLimit)
-	in.MaxChars = normalizeContextMaxChars(in.MaxChars)
+	in.MaxChars = normalizeContextMaxChars(in.MaxChars, defaultMaxChars)
 	return in, nil
 }
 
@@ -298,10 +319,13 @@ func normalizeContextSectionLimit(limit, def int) int {
 	}
 }
 
-func normalizeContextMaxChars(limit int) int {
+func normalizeContextMaxChars(limit, def int) int {
+	if def <= 0 {
+		def = contextDefaultMaxChars
+	}
 	switch {
 	case limit <= 0:
-		return contextDefaultMaxChars
+		return def
 	case limit > contextMaxCharsLimit:
 		return contextMaxCharsLimit
 	default:

@@ -120,7 +120,7 @@ func (s *Service) SearchKnowledge(ctx context.Context, filter KnowledgeSearchFil
 	if err != nil {
 		return nil, err
 	}
-	statuses, err := knowledgeStatusFilter(filter.Statuses)
+	statuses, err := knowledgeStatusFilter(filter.Statuses, s.requireKnowledgeReview)
 	if err != nil {
 		return nil, err
 	}
@@ -375,8 +375,11 @@ func memoryStatusFilter(in []memory.Status) ([]string, error) {
 	return out, nil
 }
 
-func knowledgeStatusFilter(in []knowledge.Status) ([]string, error) {
+func knowledgeStatusFilter(in []knowledge.Status, requireReview bool) ([]string, error) {
 	if len(in) == 0 {
+		if requireReview {
+			return []string{string(knowledge.StatusValidated)}, nil
+		}
 		return []string{string(knowledge.StatusSupported), string(knowledge.StatusValidated)}, nil
 	}
 	seen := make(map[string]struct{}, len(in))

@@ -92,17 +92,24 @@ func (r *Runtime) EventIngestion() (*lifecycle.IngestionService, error) {
 	}
 	return lifecycle.NewIngestionService(store, r.Logger, lifecycle.IngestionOptions{
 		PreserveRawPayloads: r.Config.Config.Capture.RawPayloads,
+		RawRetentionDays:    r.Config.Config.Capture.RetentionDays,
 	}), nil
 }
 
 // Cognitive returns the cognitive application service (proposals, review,
 // Seed inspection, retrieval, context projection and activation records)
-// backed by the open database.
+// backed by the open database. Runtime limits and knowledge review policy come
+// from the loaded configuration.
 func (r *Runtime) Cognitive() (*cognitive.Service, error) {
 	if r.db == nil {
 		return nil, errors.New("app: database is not open")
 	}
-	return cognitive.NewService(sqlite.NewCognitiveStore(r.db), r.Logger), nil
+	cfg := r.Config.Config
+	return cognitive.NewServiceWithOptions(sqlite.NewCognitiveStore(r.db), r.Logger, cognitive.ServiceOptions{
+		MaxContextItems:        cfg.Runtime.MaxContextItems,
+		DefaultMaxChars:        cfg.Runtime.MaxContextTokens,
+		RequireKnowledgeReview: cfg.Governance.RequireKnowledgeReview,
+	}), nil
 }
 
 func (r *Runtime) lifecycleStore() (lifecycle.Store, error) {

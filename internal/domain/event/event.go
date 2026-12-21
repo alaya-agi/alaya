@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -186,17 +187,19 @@ func (e LifecycleEvent) Validate() error {
 //     to floating point.
 //   - Invalid JSON, including trailing data after the first value, is
 //     rejected with an error.
+//   - Duplicate object keys at any nesting level are rejected before
+//     canonicalization; Go's generic map decoder never sees the input.
 func CanonicalJSON(raw json.RawMessage) (json.RawMessage, error) {
 	if len(raw) == 0 {
 		return json.RawMessage("{}"), nil
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
-	var value any
-	if err := dec.Decode(&value); err != nil {
-		return nil, fmt.Errorf("canonical JSON: %w", err)
+	value, err := decodeCanonicalValue(dec)
+	if err != nil {
+		return nil, err
 	}
-	if _, err := dec.Token(); err != io.EOF {
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		if err == nil {
 			return nil, fmt.Errorf("canonical JSON: unexpected trailing data")
 		}
@@ -207,6 +210,81 @@ func CanonicalJSON(raw json.RawMessage) (json.RawMessage, error) {
 		return nil, err
 	}
 	return json.RawMessage(buf.Bytes()), nil
+}
+
+func decodeCanonicalValue(dec *json.Decoder) (any, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, fmt.Errorf("canonical JSON: %w", err)
+	}
+	return decodeCanonicalToken(dec, tok)
+}
+
+func decodeCanonicalToken(dec *json.Decoder, tok json.Token) (any, error) {
+	switch value := tok.(type) {
+	case json.Delim:
+		switch value {
+		case '{':
+			return decodeCanonicalObject(dec)
+		case '[':
+			return decodeCanonicalArray(dec)
+		default:
+			return nil, fmt.Errorf("canonical JSON: unexpected delimiter %q", value)
+		}
+	case json.Number, bool, string, nil:
+		return tok, nil
+	default:
+		return nil, fmt.Errorf("canonical JSON: unsupported token type %T", tok)
+	}
+}
+
+func decodeCanonicalObject(dec *json.Decoder) (map[string]any, error) {
+	obj := make(map[string]any)
+	seen := make(map[string]struct{})
+	for {
+		keyToken, err := dec.Token()
+		if err != nil {
+			return nil, fmt.Errorf("canonical JSON: %w", err)
+		}
+		if delim, ok := keyToken.(json.Delim); ok && delim == '}' {
+			return obj, nil
+		}
+		key, ok := keyToken.(string)
+		if !ok {
+			return nil, fmt.Errorf("canonical JSON: object key must be a string, got %T", keyToken)
+		}
+		if _, duplicate := seen[key]; duplicate {
+			return nil, fmt.Errorf("canonical JSON: duplicate object key %q", key)
+		}
+		value, err := decodeCanonicalValue(dec)
+		if err != nil {
+			return nil, err
+		}
+		obj[key] = value
+		seen[key] = struct{}{}
+	}
+}
+
+func decodeCanonicalArray(dec *json.Decoder) ([]any, error) {
+	arr := []any{}
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return nil, fmt.Errorf("canonical JSON: %w", err)
+		}
+		if delim, ok := tok.(json.Delim); ok {
+			if delim == ']' {
+				return arr, nil
+			}
+			value, err := decodeCanonicalToken(dec, tok)
+			if err != nil {
+				return nil, err
+			}
+			arr = append(arr, value)
+			continue
+		}
+		arr = append(arr, tok)
+	}
 }
 
 func writeCanonicalJSON(buf *bytes.Buffer, value any) error {
