@@ -47,7 +47,7 @@
 | Windows runtime | PASS | All local commands ran on Windows 11 x64 with Go 1.26.0; unit, integration, race and runtime verification passed. |
 | Linux runtime | NOT RUN | Linux binaries were built only. No Linux runtime execution was performed. |
 | macOS runtime | NOT RUN | macOS binaries were built only. No macOS runtime execution was performed. |
-| GitHub Actions | PASS | Run `50717043248` for merged `main` commit `409eff5dae375612a0c26e59a4e22e6030e27c7d` succeeded on 2026-12-21, including the duplicate-key fix. |
+| GitHub Actions | PASS | Latest run `50717445774` for `main` commit `173aaf485fce08176ce99562c429485011b76cb4` succeeded on 2026-12-21, including the duplicate-key fix and the current acceptance report. |
 
 ## Local Verification Evidence
 
@@ -58,11 +58,11 @@
 
 ## GitHub Actions Evidence
 
-- Commit SHA: `409eff5dae375612a0c26e59a4e22e6030e27c7d`.
-- Workflow run URL: https://github.com/alaya-agi/alaya/actions/runs/50717043248.
-- Run ID: `50717043248`.
+- Commit SHA: `173aaf485fce08176ce99562c429485011b76cb4`.
+- Workflow run URL: https://github.com/alaya-agi/alaya/actions/runs/50717445774.
+- Run ID: `50717445774`.
 - Job: `Format, vet, test, build` — success.
-- Started: 2026-12-21T02:50:44Z; completed: 2026-12-21T02:52:04Z.
+- Started: 2026-12-21T02:54:27Z; completed: 2026-12-21T02:55:38Z.
 - Steps: checkout, setup Go, format, vet, test, race, build and cross-compile all succeeded.
 
 ## Claude Code Verification
@@ -123,6 +123,12 @@
 - The parent Desktop-managed session does not expose reusable CLI credentials through a standalone auth file.
 - Therefore the real Codex lifecycle, cognitive workflow and tool call verification is **FAIL/NOT RUN**, not PASS.
 
+**Independent integration verification item**
+
+- Resolve an isolated Codex CLI authentication method that does not reuse or expose Desktop-managed credentials.
+- Then rerun the real Codex MCP tool calls, lifecycle capture, Task A → Learning → Task B workflow, duplicate delivery and failure scenarios.
+- This is an external integration verification task. It requires no ALAYA Core, adapter redesign, or product-scope change.
+
 ## Task D Interpretation
 
 The Phase 7 E2E and real Claude workflow establish:
@@ -141,8 +147,7 @@ Evaluation records intentionally retain `causal_status: not_established`.
 ## Known Limitations
 
 - Linux and macOS have build verification only; runtime is not run.
-- The latest GitHub Actions run predates the local duplicate-key change.
-- Codex real-agent execution is blocked by isolated-subprocess authentication; only registration/discovery is verified.
+- Codex real-agent execution is blocked by isolated-subprocess authentication; only registration/discovery is verified. Resolve it as the independent integration verification item above.
 - Claude `SessionStart`/`SessionEnd` and compaction-style events do not provide provider-stable IDs, so exact redelivery can create distinct observations. Events carrying prompt/tool IDs deduplicate.
 - The real Claude failure test exercised missing/invalid MCP startup and malformed hook input; a live mid-session transport interruption was not forced.
 - Claude integration used a custom local model route, not Anthropic first-party API infrastructure.
