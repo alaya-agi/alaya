@@ -1,7 +1,7 @@
 # Phase 8 — Real-world Usage Guide（最小使用手册）
 
-**Status:** P8.1 deliverable（2026-12-21）
-**Companion:** [`PHASE8_OPERATIONAL_READINESS.md`](PHASE8_OPERATIONAL_READINESS.md)、[`PHASE8_VALIDATION_PLAN.md`](PHASE8_VALIDATION_PLAN.md)
+**Status:** P8.2 updated（2026-12-21）
+**Companion:** [`PHASE8_OPERATIONAL_READINESS.md`](PHASE8_OPERATIONAL_READINESS.md)、[`PHASE8_VALIDATION_PLAN.md`](PHASE8_VALIDATION_PLAN.md)、[`PHASE8_EVALUATION_PROTOCOL.md`](PHASE8_EVALUATION_PROTOCOL.md)、[`PHASE8_PILOT_SETUP_VALIDATION.md`](PHASE8_PILOT_SETUP_VALIDATION.md)
 
 本手册只覆盖 Phase 8 真实使用验证所需的最小流程：隔离初始化、Claude Code 接入、基本认知工作流、备份恢复与已知限制。它不新增功能，也不替代完整 README。
 
@@ -28,6 +28,35 @@ go build -o build/phase8/bin/alaya.exe ./cmd/alaya
 - `capture.raw_payloads: false`
 - `governance.require_seed_approval: false`
 - `governance.require_knowledge_review: false`
+
+### 1.1 P8.2 实验环境脚本
+
+正式 pilot 不再手工创建 home；使用 [`Setup-PilotRun.ps1`](../scripts/phase8/Setup-PilotRun.ps1) 为每个任务创建基准 clone，并为每个实验臂维护持久 ALAYA home：
+
+```powershell
+# C1 / B 等主臂：home 在 arms/<Arm>/alaya-home，跨任务保留
+.\scripts\phase8\Setup-PilotRun.ps1 -TaskId P8-T01 -Arm C1 -PhaseRoot build\phase8\pilot
+
+# M=20 后一次性分叉（示例：C2 从 C1、B0/D 从 B）
+.\scripts\phase8\Setup-PilotRun.ps1 -TaskId P8-T21 -Arm C2 -PhaseRoot build\phase8\pilot -ForkFromC1
+.\scripts\phase8\Setup-PilotRun.ps1 -TaskId P8-T21 -Arm B0 -PhaseRoot build\phase8\pilot -ForkFromB
+.\scripts\phase8\Setup-PilotRun.ps1 -TaskId P8-T21 -Arm D  -PhaseRoot build\phase8\pilot -ForkFromB
+```
+
+运行任务：
+
+```powershell
+.\scripts\phase8\Run-PilotTask.ps1 -TaskId P8-T01 -Arm C1 -PhaseRoot build\phase8\pilot `
+  -MaxBudgetUsd 3.00 -TimeoutMinutes 30
+```
+
+`Run-PilotTask.ps1` 在未提供 `-Prompt` / `-PromptFile` 时从冻结的 `docs/PHASE8_TASK_CATALOG.md` 生成相同任务 prompt；会加载用户 `.claude/settings.json` 的 `env` 到子进程（不写入产物），使用冻结模型 `opencode-go/deepseek-v4.1-flash`、`--output-format stream-json --verbose`、`--strict-mcp-config`、`--permission-mode dontAsk`，并把完整会话、`result.json`、diff、运行前后状态快照和实际 Context 保存到 `build/phase8/...`（gitignored）。Hooks 配置写在 run 目录的 `hooks-settings.json`，通过 `--settings` 传入，不放进任务 repo。
+
+一键验证六个实验臂、C2 分叉和真实 Claude 探针：
+
+```powershell
+.\scripts\phase8\Invoke-PilotIsolationCheck.ps1 -BaseCommit d866222
+```
 
 ## 2. 备份与恢复
 
@@ -60,7 +89,7 @@ go build -o build/phase8/bin/alaya.exe ./cmd/alaya
 
 ### 3.2 Hooks 配置
 
-在项目 `.claude/settings.json` 中配置最小生命周期 hooks（与 README 一致的核心事件）：
+手工配置时可在项目 `.claude/settings.json` 中配置最小生命周期 hooks（与 README 一致的核心事件）；P8.2 脚本改为把同样内容写到 run 目录的 `hooks-settings.json` 并通过 `--settings` 加载：
 
 ```json
 {
@@ -95,7 +124,7 @@ claude -p `
   --setting-sources project `
   --strict-mcp-config `
   --mcp-config build/phase8/my-run/mcp.json `
-  --model <working-model> `
+  --model opencode-go/deepseek-v4.1-flash `
   --allowedTools "Read,mcp__alaya__alaya_get_context,mcp__alaya__alaya_submit_event,mcp__alaya__alaya_submit_experience" `
   --permission-mode dontAsk `
   --no-session-persistence `
@@ -107,13 +136,14 @@ claude -p `
 - 若用户级 Claude 设置中包含认证环境（如 `ANTHROPIC_BASE_URL` / token），`--setting-sources project` 可能不会加载它们；在验证环境中需要由进程环境提供，或改用可控的隔离配置。不要把凭据写入项目文件。
 - 使用项目级 `.claude/` 与临时 ALAYA home，避免污染真实 profile。
 - 首次验证时确认 `claude mcp list` 或会话初始化结果显示 `alaya` 已连接、七个工具可用。
+- P8.2 的 `Run-PilotTask.ps1` 已自动从用户 `.claude/settings.json` 的 `env` 块提供认证环境，并禁用 `WebFetch` / `WebSearch`。
 
 ## 4. 基本认知工作流
 
 1. **Before task：** 调用 `alaya_get_context`，提供 `task_id` 与清晰的 `task_description`；阅读 `uncertainties`，将其视为建议而非指令。
 2. **Work：** 由 hooks 自动捕获生命周期事件；Agent 专注任务本身。
-3. **After task：** 需要事件 ID 但当前不可见时，先调用 `alaya_submit_event`（例如 `event_type: task.completed`）取得事件 ID；再调用 `alaya_submit_experience` 提交简明、事实性的 Experience。
-4. **Propose learning（仅在证据支持时）：** 通过 `alaya_propose_learning` 提交 Memory / Knowledge / Seed / Evaluation；注意 L0–L3 治理可能自动应用或保持 pending。
+3. **After task：** 需要事件 ID 但当前不可见时，先调用 `alaya_submit_event`（例如 `event_type: task.completed`）取得事件 ID；再调用 `alaya_submit_experience` 提交简明、事实性的 Experience。被 accepted 的返回 `id` 同时是创建的 Experience ID，可用于 `source_experience_ids` / `experience_id`。
+4. **Propose learning（仅在证据支持时）：** 通过 `alaya_propose_learning` 提交 Memory / Knowledge / Seed / Evaluation；accepted 的提案 ID 同时是创建的实体 ID（Memory/Knowledge/Seed/Evaluation），可直接用于后续 provenance 链；L3 或 deferred 保持 pending。
 5. **Verify：**
 
 ```powershell
@@ -144,13 +174,17 @@ $result.total_cost_usd
 
 如果改用交互式会话，则需要从 transcript 解析用量，或在报告中明确使用 wall-clock / 轮次 / 工具调用作为替代成本口径。
 
-计划中的实验臂工具隔离（P8.2 需验证）：A 不注册 ALAYA；B/B0/C2 禁用 `mcp__alaya__alaya_list_seeds`；B0 同时禁用 `mcp__alaya__alaya_search_knowledge`；C1 使用完整工具。配置侧配合 `require_seed_approval` / `require_knowledge_review`，不得只依赖提示词约束。
+已冻结并验证的实验臂工具隔离：A 不注册 ALAYA；B/B0/C2/D 的 MCP 工具集不含 `mcp__alaya__alaya_list_seeds`；B0 同时不含 `mcp__alaya__alaya_search_knowledge`；C1 使用完整七个工具。配置侧配合 `require_seed_approval` / `require_knowledge_review`。验证结果见 [`PHASE8_PILOT_SETUP_VALIDATION.md`](PHASE8_PILOT_SETUP_VALIDATION.md)。
 
-## 6. 已知限制（P8.1 发现）
+Phase 8 已固定的模型为 `opencode-go/deepseek-v4.1-flash`（Claude Code 2.1.353 已用最小探针验证）；替换上面示例中的 `<working-model>` 即可。实验期间不要更换模型。
 
-- **Task ID 映射：** hooks 推断的 task（例如 `Untitled task` / 生成的 UUID）与 MCP 显式传入的 `task_id` 不是同一个 task row；P8.2 必须定义 manifest task ID 与 hook task 的映射方式。
-- **模型固定：** 本机默认路由模型 `opencode-go/hy4` 在本地代理返回 403；P8.1 探针改用 `zhipu/glm-5.4`。P8.2 必须固定一个可用模型并记录精确标识。
-- **Seed/Knowledge 隔离：** `alaya_get_context` 总是投影 active Seeds；`alaya_list_seeds` 会返回 candidate/pending Seeds。实验中的 B/B0/C2 需要冻结配置与工具限制（或显式开关），这属于 P8.2 前置决策。
+## 6. 已知限制（P8.1/P8.2）
+
+- **Task ID 映射：** hooks 推断的 task（例如 `Untitled task` / 生成的 UUID）与 MCP 显式传入的 `task_id` 不是同一个 task row；`result.json` 同时保存 `manifest_task_id` / `hook_task_id` / `mcp_task_id` / `session_id`，分析时按 session 关联。
+- **模型固定：** 本机默认路由模型 `opencode-go/hy4` 曾被代理以 403 拒绝；P8.2 已固定并实测 `opencode-go/deepseek-v4.1-flash`（Claude Code 2.1.353 会打印 `unrecognized_model` 警告但调用成功）。
+- **Seed/Knowledge 隔离：** `alaya_get_context` 总是投影 active Seeds。B/B0/C2/D 通过 `require_seed_approval: true` 保证不产生新 active Seed；B0 通过 `require_knowledge_review: true` 隐藏非 validated Knowledge。若在这些臂人工 adopt Seed，隔离会失效；runner 会检查并记录 active Seed 增加。
+- **B0/D/C2 分叉混淆：** B0/D 从 B、C2 从 C1 在 M=20 时继承状态；历史 Memory/Knowledge 仍带有源臂行为影响，属于已声明限制。
+- **D 注入格式：** D 的静态原则位于任务 prompt 末尾，无法与 `alaya_get_context` 的 Seed 投影保持完全相同的格式/位置，因此 D 仅作诊断参考。
 - **命令注意：** `alaya config` 需要子命令 `show`；`alaya memory search` 必须提供 query、id 或 tag。
 - **未验证范围：** Codex 真实认证、Linux/macOS 运行时不在 P8.1 范围内，属于 P8.5；P8.1 的真实 Claude Code 验证仅覆盖 Windows、基本 MCP/hooks/skill/Experience 工作流，不代表完整 Seed 学习闭环。
 

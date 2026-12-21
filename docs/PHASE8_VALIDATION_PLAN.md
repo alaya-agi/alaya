@@ -358,19 +358,19 @@ P8.1 完成状态（2026-12-21）：
 
 任务：
 
-- 选择 ALAYA 仓库作为试验项目；
-- 整理首批 20–30 个候选真实任务；
-- 定义每个任务的完成标准与 held-out 切分（M/N）；
-- 固定模型、Claude Code 版本、工具、权限与预算；
+- 选择 ALAYA 仓库作为试验项目（已完成）；
+- 冻结 25 个真实任务目录（已完成，见 [`PHASE8_TASK_CATALOG.md`](PHASE8_TASK_CATALOG.md)）；
+- 固定模型、Claude Code 版本、工具、权限与预算（模型已固定为 `opencode-go/deepseek-v4.1-flash`）；
 - 建立 A/B/B0/C1/C2/D 的独立实验环境与 Git 隔离（clone/worktree）；
 - 记录初始仓库快照与 ALAYA state snapshot 方式；
 - 确认实验记录、Context 快照和成本采集方式；
-- 冻结 Seed/Knowledge 隔离方案与禁止跨组泄漏规则。
+- 冻结 Seed/Knowledge 隔离方案与禁止跨组泄漏规则；
+- 冻结评分者、rubric、错误分类、Prediction Ledger 与 L3 人工脚本。
 
 交付物：
 
 - Experiment Protocol（本文件冻结版 + 实验臂配置）；
-- Task Catalog；
+- Task Catalog（[`PHASE8_TASK_CATALOG.md`](PHASE8_TASK_CATALOG.md)）；
 - Baseline Configuration（模型/Agent/工具/权限/预算）；
 - Experiment Environment（可运行、可复原）。
 
@@ -381,7 +381,7 @@ P8.1 完成状态（2026-12-21）：
 - 实验结果可以追溯到具体模型、代码、配置与 ALAYA 状态版本；
 - P8.2 前待决策项（§8）已关闭。
 
-候选任务池草案见 [`PHASE8_TASK_CATALOG_DRAFT.md`](PHASE8_TASK_CATALOG_DRAFT.md)（未冻结，需维护者确认、替换并分配 base commit / 验收标准）。
+正式任务目录见 [`PHASE8_TASK_CATALOG.md`](PHASE8_TASK_CATALOG.md)（已冻结：25 个 active 任务 = 20 accumulation + 5 evaluation；baseline `d866222`；model `opencode-go/deepseek-v4.1-flash`）。
 
 ### P8.3 — Real-world Cognitive Accumulation（核心阶段）
 
@@ -492,24 +492,33 @@ Phase 8 不以“所有指标都提升”为成功条件；根据结果决定下
 
 当前不建议让 Code Agent 直接开发新的实验平台；先用独立配置、Git 隔离、已有 ALAYA 功能和简单实验记录完成第一轮验证。只有真实使用暴露出重复操作问题时，才考虑补充自动化。
 
-## 8. P8.2/P8.4 前待决策事项
+## 8. P8.2/P8.4 决策与待办
 
-1. 是否保留 B0（Memory-only）诊断；不保留则 H2 无法单独回答（建议保留，至少在 held-out 代表任务上运行）。
-2. Seed 隔离方式：采用 `require_seed_approval: true` + 工具限制，还是增加显式的 Seed 投影/读取开关。
-3. B0 的 Knowledge 隔离方式：`governance.require_knowledge_review: true`、空知识库、工具限制，还是显式开关；需要在 P8.2 验证实际行为。
-4. D 组静态原则的注入方式：如何做到与 Seed Context 同长度、同位置、无历史来源，且不污染 ALAYA 数据库。
-5. C2 冻结时点（M）、从 C1 分叉的方式，以及“无原地 Seed 内容修订”限制的说明方式。
-6. 任务目录、held-out 切分与替换规则。
-7. 评分者、rubric、错误分类与 Prediction Ledger 的冻结版本。
-8. 成本采集：P8.1 已确认 `claude -p --output-format json` 提供 `usage` 与 `total_cost_usd`；P8.2 需确认所有任务都走该模式，或定义 transcript 解析/替代口径。
-9. 网络限制、评分标准与 held-out 测试的隔离方式。
-10. 是否引入第二个仓库以支持强 P8.4 结论。
-11. L3 人工操作脚本与人工时间记账。
-12. P8.2 环境搭建、任务目录与独立评估者的负责人。
-13. 任务总数与 M/N 切分：20–30 个任务中保留多少评估期任务；若不足，接受 rolling-origin-only 的限制。
-14. 固定可用模型与路由：P8.1 探针发现默认路由 `opencode-go/hy4` 返回 403；P8.2 必须选定并记录一个可用的精确模型标识，实验期间不更换。
-15. hook 推断 task 与 manifest/MCP `task_id` 的映射规则：P8.1 已发现两者不是同一 task row；P8.2 在每个运行记录中保存 `manifest_task_id` / `hook_task_id` / `mcp_task_id` / `session_id` 并在分析时 join。
-16. 基准快照策略：采用 canonical-base replay（推荐），还是 per-arm sequential evolution；以及 canonical 任务序列由谁提供。
+### 8.1 已冻结（2026-12-21）
+
+- 保留 B0（Memory-only）诊断；保留 C2（Frozen Seed）与 D（Static Principle）诊断；
+- Seed/Knowledge 隔离采用**配置 + 工具权限限制**，不新增显式代码开关；T17 暂缓；
+- B0 使用 `governance.require_knowledge_review: true` 并禁用 `alaya_search_knowledge`，Seed 使用 `require_seed_approval: true` 并禁用 `alaya_list_seeds`；
+- C2 在 accumulation 结束（M=20）时从 C1 分叉，冻结 Seed；B0 与 D 在同一时点从 B 分叉（B0 隐藏 Knowledge；D 继承 B 状态并注入静态原则）；T20（Seed 后继修订）暂缓至 P8.4 之后；
+- 任务目录：25 个 active 任务 = 20 accumulation（T01–T16、T18、T19、T26、T27）+ 5 evaluation（T21–T25）；T17/T20 deferred；
+- 基准快照：canonical-base replay，baseline `d866222`；
+- 模型：`opencode-go/deepseek-v4.1-flash`；Agent：Claude Code 2.1.353；实验期间不更换；
+- 成本采集：`Run-PilotTask.ps1` 使用 `stream-json --verbose` 捕获完整轨迹，并从最终 `result` 消息的 `usage` / `total_cost_usd` 取成本（与 `--output-format json` 同源字段）；
+- 任务 ID：每个运行记录保存 `manifest_task_id` / `hook_task_id` / `mcp_task_id` / `session_id` 并在分析时 join；
+- 预算：单次 `max_budget_usd=3.00`、`30` 分钟；首轮 70 次运行的最坏情况总上限 `$210`；
+- 执行矩阵与评分协议：P8.3 运行 B/C1（40 次），P8.4 运行 A/B0/B/C1/C2/D（30 次），详见 [`PHASE8_EVALUATION_PROTOCOL.md`](PHASE8_EVALUATION_PROTOCOL.md)。
+
+### 8.2 P8.3/P8.4 前置项（已完成，2026-12-21）
+
+- [x] 评分者、rubric、错误分类、Seed Utility 与 Prediction Ledger 已冻结：[`PHASE8_EVALUATION_PROTOCOL.md`](PHASE8_EVALUATION_PROTOCOL.md) + `scripts/phase8/templates/`；
+- [x] 网络/答案/held-out 隔离已冻结；WebFetch/WebSearch 禁用，clone 无后续 refs；shell 无 OS 网络沙箱的限制已记录；
+- [x] 第二仓库决策：首轮不引入；P8.4 结论标注 single-repo case study；
+- [x] L3 人工操作脚本与人工时间记账模板已冻结（仅 C1）；
+- [x] D 组静态原则注入已实现：`scripts/phase8/static-principles.md` 由 `Run-PilotTask.ps1` 追加到 D 的任务 prompt，格式差异已声明；
+- [x] B/B0/C1/C2/D 的工具 allowlist/denylist、`require_seed_approval`、`require_knowledge_review` 与 C2 分叉已真实验证；
+- [x] P8.2 环境搭建与跨组泄漏检查通过：[`PHASE8_PILOT_SETUP_VALIDATION.md`](PHASE8_PILOT_SETUP_VALIDATION.md)；
+- [x] MCP proposal/entity ID 断链已修复（`d866222`），真实 MCP 链路 Event → Experience → Memory → Knowledge → Seed 已回归测试；
+- [x] 任务 prompt 在未显式提供时从冻结任务目录生成，避免手工 prompt 漂移。
 
 ## 9. 初始任务清单（当前状态）
 
@@ -520,21 +529,20 @@ Phase 8 不以“所有指标都提升”为成功条件；根据结果决定下
 | P8.1-03 | 实际验证 backup / restore | 完成（隔离 `--home` 冒烟通过） |
 | P8.1-04 | 验证 Claude Code MCP、Hooks、Skills 基本工作流 | 完成（2.1.353 真实探针通过；含 Skill 指引修正；发现 task ID/模型路由限制） |
 | P8.1-05 | 整理 Operational Readiness Report | 完成（[`PHASE8_OPERATIONAL_READINESS.md`](PHASE8_OPERATIONAL_READINESS.md) + [`PHASE8_USAGE_GUIDE.md`](PHASE8_USAGE_GUIDE.md)） |
-| P8.2-01 | 设计 A/B/C 独立实验环境和 Git 隔离方案 | 本文件已给出协议；实际环境待建立 |
-| P8.2-02 | 定义统一任务记录和 Context Snapshot 格式 | 本文件 Appendix B 已定义；待冻结 |
-| P8.2-03 | 建立首批真实任务目录 | 待确定 |
-| P8.2-04 | 固定模型、Agent、工具和评估条件 | 待确定（Claude Code 版本已观测为 2.1.353；模型待冻结） |
-| P8.2-05 | 完成 Experiment Protocol | 本文件为草案；待评审冻结 |
+| P8.2-01 | 设计 A/B/C 独立实验环境和 Git 隔离方案 | 完成（`Setup-PilotRun.ps1`、`Run-PilotTask.ps1`；持久 arm home + clean clone + C2/B0/D 分叉） |
+| P8.2-02 | 定义统一任务记录和 Context Snapshot 格式 | 完成（Appendix B；`result.json` 记录 IDs、成本、pre/post state 与 context snapshots） |
+| P8.2-03 | 建立首批真实任务目录 | 完成（[`PHASE8_TASK_CATALOG.md`](PHASE8_TASK_CATALOG.md)，25 active + 2 deferred） |
+| P8.2-04 | 固定模型、Agent、工具和评估条件 | 完成（模型/Agent、工具权限、rubric、预算与 run matrix 已冻结） |
+| P8.2-05 | 完成 Experiment Protocol | 完成（§8.2 全部关闭；[`PHASE8_EVALUATION_PROTOCOL.md`](PHASE8_EVALUATION_PROTOCOL.md)） |
 
 ## 10. 立即下一步
 
-P8.1 已完成，立即进入 **P8.2 Pilot Setup & Baseline**：
+进入 **P8.3 Real-world Cognitive Accumulation**：
 
-1. 关闭 §8 的 P8.2 前置决策（Seed/Knowledge 隔离、模型固定、task ID 映射、B0/C2/D 方案）；
-2. 冻结 Experiment Protocol、任务目录（20–30 个）与 M/N 切分；
-3. 建立 A/B/B0/C1/C2/D 独立环境与 Git 隔离；
-4. 冻结评分者、rubric、错误分类与 Prediction Ledger；
-5. 进入 P8.3 真实任务执行；P8.5 不阻塞 P8.3/P8.4。
+1. 在固定 `PhaseRoot` 下按目录顺序运行 20 个 accumulation 任务：每任务运行 B 与 C1（共 40 次），单次预算 `$3`、超时 `30` 分钟；
+2. 每任务后记录 Prediction Ledger、实际 Context、成本、测试结果与失败分类；C1 的 L3 审查按冻结脚本执行并记录人工分钟数；
+3. M=20 时从 C1 分叉 C2、从 B 分叉 B0 与 D，并校验 active Seed / Knowledge 可见性；
+4. 进入 P8.4：对 T21–T25 运行 A/B0/B/C1/C2/D（30 次）并按 rubric 盲评；P8.5 不阻塞 P8.3/P8.4。
 
 ## Appendix A — Task manifest 模板
 
@@ -593,7 +601,9 @@ P8.1 已完成，立即进入 **P8.2 Pilot Setup & Baseline**：
 - [`design/seed_dynamics.md`](design/seed_dynamics.md) — Seed Dynamics 统一理论（冻结版）；
 - [`PHASE8_OPERATIONAL_READINESS.md`](PHASE8_OPERATIONAL_READINESS.md) — P8.1 独立核查报告与已知限制；
 - [`PHASE8_USAGE_GUIDE.md`](PHASE8_USAGE_GUIDE.md) — 隔离环境、Claude Code 接入与最小认知工作流手册；
-- [`PHASE8_TASK_CATALOG_DRAFT.md`](PHASE8_TASK_CATALOG_DRAFT.md) — P8.2 候选真实任务池（draft，未冻结）；
+- [`PHASE8_EVALUATION_PROTOCOL.md`](PHASE8_EVALUATION_PROTOCOL.md) — P8.2 冻结的 run matrix、预算、rubric、错误分类、评分者、Prediction Ledger、L3 人工脚本与隔离规则；
+- [`PHASE8_PILOT_SETUP_VALIDATION.md`](PHASE8_PILOT_SETUP_VALIDATION.md) — 六臂环境、工具隔离与真实 Claude Code 探针验证结果；
+- [`PHASE8_TASK_CATALOG.md`](PHASE8_TASK_CATALOG.md) — P8.2 已冻结任务目录（25 active + 2 deferred）；
 - [`GOVERNANCE_REVISION_REPORT.md`](GOVERNANCE_REVISION_REPORT.md) 与 [`TECHNICAL_DECISIONS.md`](TECHNICAL_DECISIONS.md) D29 — L0–L3 治理模型；
 - [`FINAL_ACCEPTANCE_REPORT.md`](FINAL_ACCEPTANCE_REPORT.md) — Phase 7 验收与集成验证现状；
 - Harness²（Google Research）— 参考项目：<https://github.com/google-research/harness2>；论文：<https://arxiv.org/abs/2610.14224>（本项目仅作为实验方法参考，不集成）。

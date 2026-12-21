@@ -1,0 +1,1 @@
+run_id,manifest_task_id,arm,seed_id,created_task,origin,snapshot_sha256,applicability_snapshot,expected_signature,expected_effect,evaluation_task,observed,evidence,utility_level,alternative_explanation,negative_transfer,human_decision,notes

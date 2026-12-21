@@ -120,3 +120,32 @@ These are **not** P8.1 failures, but they must be resolved or explicitly scoped 
 ## 5. Readiness decision
 
 P8.1 Operational Readiness is **complete with documented limitations**. The Claude Code MCP/hooks/skill path is operational on Windows with the probe model, backup/restore and configuration checks pass, and documentation no longer contradicts the D29 governance model. P8.2 can begin after the open items in §4 (especially seed/knowledge isolation, model pinning, task-ID mapping and task catalog) are frozen.
+
+## 6. P8.2 decision update（2026-12-21）
+
+- **Model pinned:** `opencode-go/deepseek-v4.1-flash` was verified with a minimal Claude Code 2.1.353 probe (`is_error: false`, result `OK`). The `[claude-code:unrecognized_model]` warning still appears but the call succeeds; this is the Phase 8 model.
+- **Isolation decided:** configuration + tool permission restrictions; no explicit Seed code switch (T17 deferred).
+- **Task catalog frozen:** [`PHASE8_TASK_CATALOG.md`](PHASE8_TASK_CATALOG.md) — 25 active tasks (20 accumulation + 5 evaluation), 2 deferred.
+- **Baseline replay decided:** canonical-base replay at code baseline `d866222` (after the P8.2 ID-continuity readiness fix).
+
+## 7. P8.2 operational blocker found and fixed（2026-12-21）
+
+During P8.2 MCP isolation validation, accepted proposals returned their **proposal** ID while the created Experience/Memory/Knowledge/Seed entity received a different generated ID. MCP agents therefore could not build the provenance chain `Experience -> Memory -> Knowledge -> Seed` or reference `experience_id` without out-of-band database access; a Memory proposal using the ID returned by `alaya_submit_experience` stayed `pending` with a missing Experience reference.
+
+- **Fix (`d866222`):** proposal and created entity share the same ID for auto-applied and human-approved proposals (`internal/application/cognitive/service.go`); pending proposals reuse that ID when approved.
+- **MCP/Skill guidance:** MCP tool descriptions and `skills/alaya/SKILL.md` now state that an accepted proposal's returned `id` is the created entity ID and can be reused in provenance fields.
+- **Regression test:** `internal/integration/mcp/id_chain_test.go` exercises Event -> Experience -> Memory -> Knowledge -> active Seed through real MCP tool calls, plus the pending -> human-approved path, without database lookups for IDs.
+- **Verification:** `go test ./... -count=1` passed after the fix.
+- **Re-freeze:** Phase 8 code baseline advanced from `9249c9e` to `d866222`; task requirements and the 25-task split are unchanged.
+
+## 8. P8.2 validation outcome（2026-12-21）
+
+P8.2 environment setup and isolation validation are **complete**. The repeatable check script provisioned all six arms, created real MCP Events/Experiences/Memories/Knowledge/Seeds, verified C2 fork and frozen Seed behavior, and ran minimal Claude Code probes in A/B0/B/C1 with the pinned model. All checks passed:
+
+- C1 produced an active Seed and projected `memories=2, knowledge=2, seeds=1`;
+- B and B0 produced no active Seeds and project no Seeds; B0 additionally projects no Knowledge (`knowledge=0`);
+- C2 inherited the active Seed, kept it after a new Seed proposal, and left the new proposal `pending`;
+- Claude Code exposed no ALAYA MCP tools/skill in A, five tools in B0, six in B, and all seven in C1;
+- all probes completed with `is_error=false` and zero isolation violations.
+
+See [`PHASE8_PILOT_SETUP_VALIDATION.md`](PHASE8_PILOT_SETUP_VALIDATION.md) for the check matrix and costs, [`PHASE8_EVALUATION_PROTOCOL.md`](PHASE8_EVALUATION_PROTOCOL.md) for the frozen evaluation rules, and [`PHASE8_USAGE_GUIDE.md`](PHASE8_USAGE_GUIDE.md) for commands.
