@@ -2,6 +2,7 @@ package cognitive_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -96,22 +97,37 @@ func TestSeedProposalHighImpactRequiresHumanAuthorization(t *testing.T) {
 	}
 }
 
-func TestLLMCannotApproveRuntimeProposal(t *testing.T) {
+func TestLLMCannotApprovePendingProposal(t *testing.T) {
 	ctx := context.Background()
 	env := newTestEnv(t)
 	seeded := env.seedTask()
-	proposal := env.createProposal(governance.ProposalExperience, experiencePayload(seeded.taskID, seeded.eventIDs), seeded.taskID)
+	exp := env.createProposal(governance.ProposalExperience, experiencePayload(seeded.taskID, seeded.eventIDs), seeded.taskID)
+	expID := proposalEntityID(t, env, exp.ID, "experience")
 
-	_, err := env.svc.ApproveProposal(ctx, proposal.ID, cognitive.ReviewOptions{Actor: "llm"})
-	if err == nil {
-		t.Fatal("LLM approval unexpectedly succeeded")
+	payload := memoryPayload(expID, seeded.eventIDs[0])
+	payload["content"] = "The system security policy is confidential."
+	proposal := env.createProposal(governance.ProposalMemory, payload, seeded.taskID)
+	if proposal.Status != governance.ProposalPending || proposal.Metadata["governance_level"] != cognitive.GovernanceL3 {
+		t.Fatalf("protected memory proposal = %+v", proposal)
+	}
+	for _, actor := range []string{
+		"llm", "LLM", "Agent", "runtime:daemon", "mcp:alaya", "system",
+		"gpt-4", "chatgpt:web", "openai/api",
+	} {
+		if _, err := env.svc.ApproveProposal(ctx, proposal.ID, cognitive.ReviewOptions{Actor: actor}); !errors.Is(err, cognitive.ErrHumanAuthorizationRequired) {
+			t.Errorf("actor %q approval error = %v, want ErrHumanAuthorizationRequired", actor, err)
+		}
 	}
 	stored, err := env.svc.GetProposal(ctx, proposal.ID)
-	if err != nil || stored.Status != governance.ProposalAccepted {
-		t.Fatalf("stored proposal = %+v, err = %v", stored, err)
+	if err != nil || stored.Status != governance.ProposalPending {
+		t.Fatalf("stored proposal after refused approvals = %+v, err = %v", stored, err)
 	}
-	if n := env.count("experiences"); n != 1 {
-		t.Fatalf("experiences = %d, want 1", n)
+	if n := env.count("memories"); n != 0 {
+		t.Fatalf("memories = %d, want 0", n)
+	}
+	review, err := env.svc.ApproveProposal(ctx, proposal.ID, cognitive.ReviewOptions{Actor: "alice"})
+	if err != nil || review.EntityType != governance.EntityMemory {
+		t.Fatalf("human approval = %+v, err = %v", review, err)
 	}
 }
 
@@ -125,27 +141,44 @@ func TestAdoptSeedPolicyAndGovernanceAudit(t *testing.T) {
 	memoryEntityID := proposalEntityID(t, env, memoryProposal.ID, "memory")
 	knowledgeProposal := env.createProposal(governance.ProposalKnowledge, knowledgePayload(memoryEntityID), seeded.taskID)
 	knowledgeEntityID := proposalEntityID(t, env, knowledgeProposal.ID, "knowledge")
-	seedProposal := env.createProposal(governance.ProposalSeed, seedPayload(experienceEntityID, knowledgeEntityID), seeded.taskID)
-	if seedProposal.Status != governance.ProposalAccepted {
-		t.Fatalf("seed proposal = %+v", seedProposal)
-	}
 
-	seedEntityID := proposalEntityID(t, env, seedProposal.ID, "seed")
-	if _, err := env.svc.AdoptSeed(ctx, seedEntityID, cognitive.ReviewOptions{Actor: "llm"}); err == nil {
-		t.Fatal("LLM seed adoption unexpectedly succeeded")
+	payload := seedPayload(experienceEntityID, knowledgeEntityID)
+	payload["applicability"] = "global parser implementation tasks"
+	seedProposal := env.createProposal(governance.ProposalSeed, payload, seeded.taskID)
+	if seedProposal.Status != governance.ProposalPending || seedProposal.Metadata["governance_level"] != cognitive.GovernanceL3 {
+		t.Fatalf("high-impact seed proposal = %+v", seedProposal)
 	}
-	detail, err := env.svc.InspectSeed(ctx, seedEntityID)
+	review, err := env.svc.ApproveProposal(ctx, seedProposal.ID, cognitive.ReviewOptions{Actor: "alice"})
+	if err != nil || review.EntityType != governance.EntitySeed {
+		t.Fatalf("human seed approval = %+v, err = %v", review, err)
+	}
+	seedEntityID := review.EntityID
+	for _, actor := range []string{"llm", "LLM", "runtime"} {
+		if _, err := env.svc.AdoptSeed(ctx, seedEntityID, cognitive.ReviewOptions{Actor: actor}); !errors.Is(err, cognitive.ErrHumanAuthorizationRequired) {
+			t.Errorf("actor %q adoption error = %v, want ErrHumanAuthorizationRequired", actor, err)
+		}
+	}
+	candidate, err := env.svc.InspectSeed(ctx, seedEntityID)
+	if err != nil || candidate.Seed.Status != seed.StatusCandidate {
+		t.Fatalf("seed after refused adoption = %+v, err = %v", candidate.Seed, err)
+	}
+	detail, err := env.svc.AdoptSeed(ctx, seedEntityID, cognitive.ReviewOptions{Actor: "alice"})
 	if err != nil || detail.Seed.Status != seed.StatusActive {
-		t.Fatalf("seed after failed LLM adoption = %+v, err = %v", detail.Seed, err)
+		t.Fatalf("human seed adoption = %+v, err = %v", detail.Seed, err)
 	}
+	wantEvidence := experienceEntityID + "," + knowledgeEntityID
 	for _, record := range detail.Transitions {
-		if record.Metadata["governance_level"] != cognitive.GovernanceL2 || record.Metadata["policy_version"] == "" {
-			t.Fatalf("transition = %+v", record)
+		if record.Metadata["governance_level"] != cognitive.GovernanceL3 ||
+			record.Metadata["policy_version"] == "" ||
+			record.Metadata["evidence_refs"] != wantEvidence {
+			t.Errorf("transition = %+v", record)
 		}
 	}
 	for _, record := range detail.AuditLogs {
-		if record.Metadata["governance_level"] != cognitive.GovernanceL2 || record.Metadata["policy_version"] == "" {
-			t.Fatalf("audit = %+v", record)
+		if record.Metadata["governance_level"] != cognitive.GovernanceL3 ||
+			record.Metadata["policy_version"] == "" ||
+			record.Metadata["evidence_refs"] != wantEvidence {
+			t.Errorf("audit = %+v", record)
 		}
 	}
 }
@@ -291,8 +324,11 @@ func TestKnowledgeValidationStatusHandling(t *testing.T) {
 	}
 
 	// Sufficient evidence yields supported Knowledge under default policy.
+	// Runtime validation never self-promotes to validated, even when the
+	// payload explicitly asks for validated.
 	validPayload := knowledgePayload(memID)
 	validPayload["title"] = "Parser validated claim"
+	validPayload["status"] = "validated"
 	validProposal := env.createProposal(governance.ProposalKnowledge, validPayload, seeded.taskID)
 	validID := proposalEntityID(t, env, validProposal.ID, "knowledge")
 	valid, err := env.svc.GetKnowledge(ctx, validID)
@@ -320,6 +356,35 @@ func TestKnowledgeValidationStatusHandling(t *testing.T) {
 	if len(rejectedHits) != 1 || rejectedHits[0].Knowledge.Status != knowledge.StatusRejected {
 		t.Errorf("rejected knowledge hits = %+v", rejectedHits)
 	}
+
+	// Explicit human approval may still record validated Knowledge.
+	manualPayload := knowledgePayload(memID)
+	manualPayload["title"] = "Parser human validated claim"
+	manualPayload["claim"] = "Changing the governance policy requires human review."
+	manualPayload["status"] = "validated"
+	manualProposal, err := env.svc.CreateProposal(ctx, cognitive.CreateProposalInput{
+		Type:         governance.ProposalKnowledge,
+		Payload:      marshal(t, manualPayload),
+		SourceTaskID: seeded.taskID,
+		Actor:        "llm",
+	})
+	if err != nil {
+		t.Fatalf("create protected validated knowledge proposal: %v", err)
+	}
+	if manualProposal.Status != governance.ProposalPending || manualProposal.Metadata["governance_level"] != cognitive.GovernanceL3 {
+		t.Fatalf("protected validated knowledge proposal = %+v", manualProposal)
+	}
+	review, err := env.svc.ApproveProposal(ctx, manualProposal.ID, cognitive.ReviewOptions{Actor: "alice"})
+	if err != nil {
+		t.Fatalf("human approve knowledge: %v", err)
+	}
+	manualItem, err := env.svc.GetKnowledge(ctx, review.EntityID)
+	if err != nil {
+		t.Fatalf("get human-validated knowledge: %v", err)
+	}
+	if manualItem.Status != knowledge.StatusValidated {
+		t.Errorf("human-approved knowledge status = %q, want validated", manualItem.Status)
+	}
 }
 
 func TestReservedGovernanceMetadataCannotBeForged(t *testing.T) {
@@ -336,6 +401,10 @@ func TestReservedGovernanceMetadataCannotBeForged(t *testing.T) {
 		"decision_reason":  "forged",
 		"evidence_refs":    "forged",
 		"decision_status":  "rejected",
+		"proposal_id":      "forged",
+		"actor_role":       "human",
+		"human_note":       "forged",
+		"decision_note":    "forged",
 		"area":             "parser",
 	}
 	proposal, err := env.svc.CreateProposal(ctx, cognitive.CreateProposalInput{
@@ -350,6 +419,10 @@ func TestReservedGovernanceMetadataCannotBeForged(t *testing.T) {
 			"decision_reason":  "forged",
 			"evidence_refs":    "forged",
 			"decision_status":  "accepted",
+			"proposal_id":      "forged",
+			"actor_role":       "human",
+			"human_note":       "forged",
+			"decision_note":    "forged",
 			"custom":           "kept",
 		},
 	})
@@ -362,8 +435,12 @@ func TestReservedGovernanceMetadataCannotBeForged(t *testing.T) {
 	if proposal.Metadata["governance_level"] != cognitive.GovernanceL0 ||
 		proposal.Metadata["policy_version"] != "governance-revision-v1" ||
 		proposal.Metadata["decision_reason"] == "forged" ||
-		proposal.Metadata["evidence_refs"] != "event:"+seeded.eventIDs[0] ||
+		proposal.Metadata["evidence_refs"] != "event:"+seeded.eventIDs[0]+","+expID+","+seeded.eventIDs[0] ||
 		proposal.Metadata["decision_status"] != "auto_applied" ||
+		proposal.Metadata["proposal_id"] != "" ||
+		proposal.Metadata["actor_role"] != "" ||
+		proposal.Metadata["human_note"] != "" ||
+		proposal.Metadata["decision_note"] != "" ||
 		proposal.Metadata["custom"] != "kept" {
 		t.Errorf("proposal metadata = %v", proposal.Metadata)
 	}
@@ -375,8 +452,12 @@ func TestReservedGovernanceMetadataCannotBeForged(t *testing.T) {
 	if item.Metadata["governance_level"] != cognitive.GovernanceL0 ||
 		item.Metadata["policy_version"] != "governance-revision-v1" ||
 		item.Metadata["decision_reason"] == "forged" ||
-		item.Metadata["evidence_refs"] != "event:"+seeded.eventIDs[0] ||
+		item.Metadata["evidence_refs"] != "event:"+seeded.eventIDs[0]+","+expID+","+seeded.eventIDs[0] ||
 		item.Metadata["decision_status"] != "" ||
+		item.Metadata["proposal_id"] != proposal.ID ||
+		item.Metadata["actor_role"] != "" ||
+		item.Metadata["human_note"] != "" ||
+		item.Metadata["decision_note"] != "" ||
 		item.Metadata["area"] != "parser" {
 		t.Errorf("memory metadata = %v", item.Metadata)
 	}
@@ -559,6 +640,7 @@ func TestRuntimeSeedRetirementPolicyAndContextEligibility(t *testing.T) {
 	if lowProposal.Status != governance.ProposalAccepted {
 		t.Fatalf("low-risk seed proposal = %+v", lowProposal)
 	}
+	wantSeedEvidence := "experience:" + expID + "," + expID + "," + knID
 	lowID := proposalEntityID(t, env, lowProposal.ID, "seed")
 	lowDetail, err := env.svc.InspectSeed(ctx, lowID)
 	if err != nil {
@@ -571,13 +653,15 @@ func TestRuntimeSeedRetirementPolicyAndContextEligibility(t *testing.T) {
 		if tr.Metadata["governance_level"] != cognitive.GovernanceL2 ||
 			tr.Metadata["policy_version"] != "governance-revision-v1" ||
 			tr.Metadata["decision_reason"] == "" ||
-			tr.Metadata["evidence_refs"] != "experience:"+expID {
+			tr.Metadata["evidence_refs"] != wantSeedEvidence ||
+			tr.Metadata["proposal_id"] != lowProposal.ID {
 			t.Errorf("seed adoption transition[%d] = %+v", i, tr)
 		}
 	}
 	for i, audit := range lowDetail.AuditLogs {
 		if audit.Metadata["governance_level"] != cognitive.GovernanceL2 ||
-			audit.Metadata["evidence_refs"] != "experience:"+expID {
+			audit.Metadata["evidence_refs"] != wantSeedEvidence ||
+			audit.Metadata["proposal_id"] != lowProposal.ID {
 			t.Errorf("seed adoption audit[%d] = %+v", i, audit)
 		}
 	}
@@ -592,7 +676,9 @@ func TestRuntimeSeedRetirementPolicyAndContextEligibility(t *testing.T) {
 	}
 	lastTransition := retired.Transitions[len(retired.Transitions)-1]
 	if lastTransition.Actor != "runtime" || lastTransition.Metadata["governance_level"] != cognitive.GovernanceL2 ||
-		lastTransition.Metadata["evidence_refs"] != "experience:"+expID {
+		lastTransition.Metadata["evidence_refs"] != wantSeedEvidence ||
+		lastTransition.Metadata["proposal_id"] != lowProposal.ID ||
+		lastTransition.Metadata["actor_role"] != "runtime" {
 		t.Errorf("runtime retire transition = %+v", lastTransition)
 	}
 	afterRetire, err := env.svc.BuildContext(ctx, cognitive.ContextRequest{
@@ -730,5 +816,215 @@ func TestSeedActivationDoesNotImplyCausalContribution(t *testing.T) {
 		after.Seed.Confidence != before.Seed.Confidence || after.Seed.Maturity != before.Seed.Maturity ||
 		!after.Seed.UpdatedAt.Equal(before.Seed.UpdatedAt) {
 		t.Errorf("activation mutated seed: before=%+v after=%+v", before.Seed, after.Seed)
+	}
+}
+
+func TestPrivacyRestrictedProposalRejected(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t)
+	seeded := env.seedTask()
+	exp := env.createProposal(governance.ProposalExperience, experiencePayload(seeded.taskID, seeded.eventIDs), seeded.taskID)
+	expID := proposalEntityID(t, env, exp.ID, "experience")
+
+	cases := []struct {
+		name string
+		edit func(map[string]any)
+	}{
+		{"credential in content", func(p map[string]any) {
+			p["content"] = "Use api_key=sk-abcdefghijklmnopqrstuvwx to call the service."
+		}},
+		{"credential metadata key", func(p map[string]any) {
+			p["metadata"] = map[string]string{"api_key": "plain-value"}
+		}},
+	}
+	for _, tc := range cases {
+		payload := memoryPayload(expID, seeded.eventIDs[0])
+		tc.edit(payload)
+		_, err := env.svc.CreateProposal(ctx, cognitive.CreateProposalInput{
+			Type:         governance.ProposalMemory,
+			Payload:      marshal(t, payload),
+			SourceTaskID: seeded.taskID,
+			Actor:        "mcp",
+		})
+		if !errors.Is(err, cognitive.ErrPrivacyRestricted) {
+			t.Errorf("%s: error = %v, want ErrPrivacyRestricted", tc.name, err)
+		}
+	}
+	if got := env.count("proposals"); got != 1 {
+		t.Errorf("proposals = %d, want 1 (only the experience proposal)", got)
+	}
+	if got := env.count("memories"); got != 0 {
+		t.Errorf("memories = %d, want 0", got)
+	}
+	_, err := env.svc.CreateProposal(ctx, cognitive.CreateProposalInput{
+		Type:         governance.ProposalMemory,
+		Payload:      marshal(t, memoryPayload(expID, seeded.eventIDs[0])),
+		SourceTaskID: seeded.taskID,
+		Actor:        "mcp",
+		Metadata:     map[string]string{"summary": "Authorization: Bearer abcdefghijklmnopqrstuvwxyz012345"},
+	})
+	if !errors.Is(err, cognitive.ErrPrivacyRestricted) {
+		t.Errorf("sensitive proposal metadata: error = %v, want ErrPrivacyRestricted", err)
+	}
+	if got := env.count("proposals"); got != 1 {
+		t.Errorf("proposals after metadata rejection = %d, want 1", got)
+	}
+}
+
+func TestSeedL2RequiresVerifiedTrustedProvenance(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t)
+	seeded := env.seedTask()
+	exp1 := env.createProposal(governance.ProposalExperience, experiencePayload(seeded.taskID, seeded.eventIDs), seeded.taskID)
+	exp1ID := proposalEntityID(t, env, exp1.ID, "experience")
+	exp2 := env.createProposal(governance.ProposalExperience, experiencePayload(seeded.taskID, seeded.eventIDs), seeded.taskID)
+	exp2ID := proposalEntityID(t, env, exp2.ID, "experience")
+
+	// Two distinct verified Experience sources satisfy the L2 provenance gate.
+	lowPayload := seedPayload(exp1ID, "")
+	delete(lowPayload, "source_knowledge_ids")
+	lowPayload["source_experience_ids"] = []string{exp1ID, exp2ID}
+	lowProposal, err := env.svc.CreateProposal(ctx, cognitive.CreateProposalInput{
+		Type:         governance.ProposalSeed,
+		Payload:      marshal(t, lowPayload),
+		SourceTaskID: seeded.taskID,
+		Actor:        "mcp",
+	})
+	if err != nil || lowProposal.Status != governance.ProposalAccepted || lowProposal.Metadata["governance_level"] != cognitive.GovernanceL2 {
+		t.Fatalf("verified provenance seed = %+v, err = %v", lowProposal, err)
+	}
+
+	// A candidate Knowledge record is not trusted enough to count toward L2.
+	mem := env.createProposal(governance.ProposalMemory, memoryPayload(exp1ID, seeded.eventIDs[0]), seeded.taskID)
+	memID := proposalEntityID(t, env, mem.ID, "memory")
+	candidatePayload := knowledgePayload(memID)
+	candidatePayload["confidence"] = 0.3
+	candidatePayload["title"] = "Candidate parser claim"
+	candidateProposal := env.createProposal(governance.ProposalKnowledge, candidatePayload, seeded.taskID)
+	candidateID := proposalEntityID(t, env, candidateProposal.ID, "knowledge")
+	candidate, err := env.svc.GetKnowledge(ctx, candidateID)
+	if err != nil || candidate.Status != knowledge.StatusCandidate {
+		t.Fatalf("candidate knowledge = %+v, err = %v", candidate, err)
+	}
+	weakProposal, err := env.svc.CreateProposal(ctx, cognitive.CreateProposalInput{
+		Type:         governance.ProposalSeed,
+		Payload:      marshal(t, seedPayload(exp1ID, candidateID)),
+		SourceTaskID: seeded.taskID,
+		Actor:        "mcp",
+	})
+	if err != nil {
+		t.Fatalf("create weak-provenance seed proposal: %v", err)
+	}
+	if weakProposal.Status != governance.ProposalPending || weakProposal.Metadata["governance_level"] != cognitive.GovernanceL3 {
+		t.Fatalf("weak-provenance seed proposal = %+v", weakProposal)
+	}
+	if got := env.count("seeds"); got != 1 {
+		t.Errorf("seeds = %d, want 1 (only the verified seed auto-adopted)", got)
+	}
+	approved, err := env.svc.ApproveProposal(ctx, weakProposal.ID, cognitive.ReviewOptions{Actor: "alice"})
+	if err != nil || approved.EntityType != governance.EntitySeed {
+		t.Fatalf("human approve weak-provenance seed = %+v, err = %v", approved, err)
+	}
+	adopted, err := env.svc.AdoptSeed(ctx, approved.EntityID, cognitive.ReviewOptions{Actor: "alice"})
+	if err != nil || adopted.Seed.Status != seed.StatusActive {
+		t.Fatalf("human adopt weak-provenance seed = %+v, err = %v", adopted.Seed, err)
+	}
+	if _, err := env.svc.RetireSeed(ctx, approved.EntityID, cognitive.ReviewOptions{Actor: "runtime"}); !errors.Is(err, cognitive.ErrHumanAuthorizationRequired) {
+		t.Errorf("runtime retire weak-provenance seed error = %v, want ErrHumanAuthorizationRequired", err)
+	}
+	stillActive, err := env.svc.InspectSeed(ctx, approved.EntityID)
+	if err != nil || stillActive.Seed.Status != seed.StatusActive {
+		t.Fatalf("weak-provenance seed after refused retire = %+v, err = %v", stillActive.Seed, err)
+	}
+}
+
+func TestSeedScopeTokenDoesNotMatchOrdinaryWords(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t)
+	seeded := env.seedTask()
+	exp := env.createProposal(governance.ProposalExperience, experiencePayload(seeded.taskID, seeded.eventIDs), seeded.taskID)
+	expID := proposalEntityID(t, env, exp.ID, "experience")
+	mem := env.createProposal(governance.ProposalMemory, memoryPayload(expID, seeded.eventIDs[0]), seeded.taskID)
+	memID := proposalEntityID(t, env, mem.ID, "memory")
+	kn := env.createProposal(governance.ProposalKnowledge, knowledgePayload(memID), seeded.taskID)
+	knID := proposalEntityID(t, env, kn.ID, "knowledge")
+
+	payload := seedPayload(expID, knID)
+	payload["name"] = "Small parser fixes"
+	payload["description"] = "Fallback handling for small scopes"
+	payload["disposition"] = "Prefer small experiments"
+	payload["applicability"] = "small parser fixes"
+	payload["expected_effect"] = "fallback handling improvements"
+	proposal, err := env.svc.CreateProposal(ctx, cognitive.CreateProposalInput{
+		Type:         governance.ProposalSeed,
+		Payload:      marshal(t, payload),
+		SourceTaskID: seeded.taskID,
+		Actor:        "mcp",
+	})
+	if err != nil {
+		t.Fatalf("create small-scope seed proposal: %v", err)
+	}
+	if proposal.Status != governance.ProposalAccepted || proposal.Metadata["governance_level"] != cognitive.GovernanceL2 {
+		t.Fatalf("small-scope seed proposal = %+v", proposal)
+	}
+	allPayload := seedPayload(expID, knID)
+	allPayload["applicability"] = "all parser tasks"
+	allProposal := env.createProposal(governance.ProposalSeed, allPayload, seeded.taskID)
+	if allProposal.Status != governance.ProposalPending || allProposal.Metadata["governance_level"] != cognitive.GovernanceL3 {
+		t.Fatalf("all-scope seed proposal = %+v", allProposal)
+	}
+}
+
+func TestPayloadEvidenceRefsCapturedInGovernanceAudit(t *testing.T) {
+	ctx := context.Background()
+	env := newTestEnv(t)
+	seeded := env.seedTask()
+	exp := env.createProposal(governance.ProposalExperience, experiencePayload(seeded.taskID, seeded.eventIDs), seeded.taskID)
+	expID := proposalEntityID(t, env, exp.ID, "experience")
+
+	// No proposal-level EvidenceRefs: payload provenance must still reach
+	// proposal/entity metadata, transitions and audit logs (as MCP submits).
+	proposal, err := env.svc.CreateProposal(ctx, cognitive.CreateProposalInput{
+		Type:         governance.ProposalMemory,
+		Payload:      marshal(t, memoryPayload(expID, seeded.eventIDs[0])),
+		SourceTaskID: seeded.taskID,
+		Actor:        "mcp",
+		Metadata:     map[string]string{"submitted_via": "mcp"},
+	})
+	if err != nil || proposal.Status != governance.ProposalAccepted {
+		t.Fatalf("memory proposal = %+v, err = %v", proposal, err)
+	}
+	want := expID + "," + seeded.eventIDs[0]
+	if proposal.Metadata["evidence_refs"] != want {
+		t.Errorf("proposal evidence_refs = %q, want %q", proposal.Metadata["evidence_refs"], want)
+	}
+	memID := proposalEntityID(t, env, proposal.ID, "memory")
+	memoryItem, err := env.svc.GetMemory(ctx, memID)
+	if err != nil {
+		t.Fatalf("get memory: %v", err)
+	}
+	if memoryItem.Metadata["evidence_refs"] != want {
+		t.Errorf("memory evidence_refs = %q, want %q", memoryItem.Metadata["evidence_refs"], want)
+	}
+	for _, query := range []struct {
+		entityType string
+		action     string
+		entityID   string
+	}{
+		{"proposal", "proposal.applied", proposal.ID},
+		{"memory", "memory.created", memID},
+	} {
+		var raw string
+		if err := env.db.QueryRow(`SELECT metadata FROM audit_logs WHERE entity_type = ? AND action = ? AND entity_id = ?`,
+			query.entityType, query.action, query.entityID).Scan(&raw); err != nil {
+			t.Fatalf("read audit %s/%s: %v", query.entityType, query.action, err)
+		}
+		var meta map[string]string
+		if err := json.Unmarshal([]byte(raw), &meta); err != nil {
+			t.Fatalf("decode audit %s/%s: %v", query.entityType, query.action, err)
+		}
+		if meta["evidence_refs"] != want {
+			t.Errorf("%s/%s evidence_refs = %q, want %q", query.entityType, query.action, meta["evidence_refs"], want)
+		}
 	}
 }

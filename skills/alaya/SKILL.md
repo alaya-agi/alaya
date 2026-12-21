@@ -47,14 +47,18 @@ to treat what they return.
    human to approve or reject in the CLI (`alaya proposal approve/reject`). Check the
    returned status and `alaya_list_seeds` before assuming a Memory, Knowledge item or
    Seed is active. Seed proposals first create a candidate; low-risk L2 candidates are
-   then adopted automatically (`candidate -> validated -> active`), while L3 candidates
-   require explicit human adoption (`alaya seed adopt`). Never claim that a Seed
-   activation or adoption proves causal contribution.
+   then adopted automatically only when their database-verified provenance passes
+   (`candidate -> validated -> active`), while L3 candidates require human approval
+   and explicit human adoption (`alaya seed adopt`). Runtime auto-validation of
+   Knowledge never marks it `validated`; `validated` is a human-review outcome.
+   Never claim that a Seed activation or adoption proves causal contribution.
 8. Distinguish observed facts from assumptions and inferences. State confidence
    honestly; do not present an inferred conclusion as an authoritative result.
 9. Do not submit secrets or unnecessary sensitive information (credentials, tokens,
    passwords, private keys, personal data) in experiences, proposals, prompts, or
-   event payloads.
+   event payloads. Proposal payloads, metadata and evidence refs that match
+   credential-like keys or token patterns are rejected with `ErrPrivacyRestricted`;
+   this heuristic gate is not a substitute for your own privacy judgment.
 
 ## Tools
 

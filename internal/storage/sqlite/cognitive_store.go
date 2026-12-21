@@ -496,6 +496,10 @@ func (t *cognitiveTx) KnowledgeExists(ctx context.Context, id string) (bool, err
 	return rowExists(ctx, t.tx, "knowledge", id)
 }
 
+func (t *cognitiveTx) GetKnowledge(ctx context.Context, id string) (*knowledge.Knowledge, error) {
+	return getKnowledge(ctx, t.tx, id)
+}
+
 func (t *cognitiveTx) SeedExists(ctx context.Context, id string) (bool, error) {
 	return rowExists(ctx, t.tx, "seeds", id)
 }

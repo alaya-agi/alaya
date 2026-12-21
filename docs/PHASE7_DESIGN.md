@@ -10,11 +10,12 @@
 required proposal approval and explicit Seed adoption for every change. Under
 Runtime L0–L3 policy, Evaluation and ordinary proposals may be auto-applied on
 creation: Evaluation/Experience/Memory are L0, Knowledge is L1, local low-risk
-Seed is L2 (auto-adopted `candidate -> validated -> active` in the proposal
-transaction), and high-impact or `require_seed_approval: true` Seeds are L3
-(pending proposal approval, then human `seed adopt` for the candidate).
+Seed with database-verified trusted provenance is L2 (auto-adopted
+`candidate -> validated -> active` in the proposal transaction), and
+high-impact, weak/unverified-provenance or `require_seed_approval: true` Seeds
+are L3 (pending proposal approval, then human `seed adopt` for the candidate).
 `AdoptSeed` and proposal approval/rejection require a human actor; Runtime may
-retire/reject only L2 Seeds. The schema, migration `0005`, evaluation causal
+retire/reject only database-verified L2 Seeds. The schema, migration `0005`, evaluation causal
 semantics, seven-tool MCP surface and CLI command shapes are unchanged. See
 [`GOVERNANCE_REVISION_REPORT.md`](GOVERNANCE_REVISION_REPORT.md) and
 `TECHNICAL_DECISIONS.md` D29.
@@ -174,10 +175,12 @@ Existing Seed statuses are preserved (`candidate`, `validated`, `active`, `depre
 Rules enforced in every path:
 
 - A Seed proposal first creates a **candidate** Seed; a candidate is never active and is
-  never projected by `BuildContext`. Under D29, L2 low-risk Seed proposals are then
-  auto-adopted `candidate -> validated -> active` in the same transaction through the
-  Runtime authorization path; L3/high-impact Seeds remain candidates after human
-  proposal approval until explicitly adopted.
+  never projected by `BuildContext`. Under D29, L2 low-risk Seed proposals with
+  database-verified provenance (at least two distinct existing Experiences or
+  `supported`/`validated` Knowledge sources) are then auto-adopted
+  `candidate -> validated -> active` in the same transaction through the Runtime
+  authorization path; L3/high-impact or unverified-provenance Seeds remain
+  candidates after human proposal approval until explicitly adopted.
 - `AdoptSeed` (CLI/application) is human-only and can reach `active` for a candidate;
   there is no MCP adoption tool. `governance.require_seed_approval` defaults to `false`
   (risk-based L2/L3 policy) and when `true` forces every Seed to L3 human authorization.
@@ -193,8 +196,9 @@ Rules enforced in every path:
 - Explicit boundaries: adopting active/validated/deprecated/retired Seeds, rejecting a
   non-candidate, retiring a retired Seed, and unknown IDs all return explicit errors
   (`seed.ErrInvalidTransition` / `cognitive.ErrNotFound`) with the Seed unchanged.
-- Runtime policy may reject/retire L2 Seeds through the application service (there is
-  no scheduler); L3 rejection/retirement requires a human actor.
+- Runtime policy may reject/retire database-verified L2 Seeds through the
+  application service (there is no scheduler); L3 rejection/retirement requires a
+  human actor.
 - Retiring an active Seed withdraws it from later context projections; previously
   recorded activation and evaluation history is preserved.
 - `seed inspect` shows the complete transition and audit history.
@@ -315,9 +319,10 @@ Additional test matrix:
   `not_established`.
 - Evaluations are immutable evidence records; there is no update/supersede/retract
   evaluation workflow (append a new evaluation record instead).
-- Under D29, low-risk L2 Seed adoption is automatic in the proposal transaction and
-  Runtime may retire/reject L2 Seeds via the application service (no scheduler);
-  L3/high-impact Seeds require human approval and human adoption, and
+- Under D29, low-risk L2 Seed adoption with database-verified provenance is
+  automatic in the proposal transaction and Runtime may retire/reject verified L2
+  Seeds via the application service (no scheduler); L3/high-impact or
+  unverified-provenance Seeds require human approval and human adoption, and
   `governance.require_seed_approval: true` forces every Seed to L3. There is no CLI
   command to create proposals (submission is through MCP tools or
   `app.Runtime.Cognitive()`), consistent with earlier phases.

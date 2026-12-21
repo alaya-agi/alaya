@@ -7,11 +7,13 @@
 required human approval for every proposal. The proposal/transition/audit model
 and existing CLI command shapes remain, but current behavior adds Runtime
 L0–L3 policy in `Service.CreateProposals`: L0–L2 proposals can be auto-applied
-in the creation transaction (Knowledge through Runtime validation, low-risk
-Seeds through supervised adoption), while L3, high-impact and missing-provenance
+in the creation transaction (Knowledge through Runtime validation capped at
+`supported`, low-risk Seeds with database-verified provenance through supervised
+adoption), while L3, high-impact, weak-provenance and missing-provenance
 proposals remain `pending` for human `proposal approve/reject`. Reserved
 governance metadata is stamped only by Runtime, and `ApproveProposal` /
-`RejectProposal` require a human actor. See
+`RejectProposal` require a human actor. Credential-like proposal payloads,
+metadata or evidence refs fail with `ErrPrivacyRestricted`. See
 [`GOVERNANCE_REVISION_REPORT.md`](GOVERNANCE_REVISION_REPORT.md) and
 `TECHNICAL_DECISIONS.md` D29.
 

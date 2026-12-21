@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 
 	"github.com/alaya-agi/alaya/internal/domain/governance"
 	"github.com/alaya-agi/alaya/internal/domain/knowledge"
@@ -31,6 +32,10 @@ var reservedGovernanceMetadataKeys = []string{
 	"decision_reason",
 	"evidence_refs",
 	"decision_status",
+	"proposal_id",
+	"actor_role",
+	"human_note",
+	"decision_note",
 }
 
 // Seed high-impact thresholds are deliberately explicit and conservative:
@@ -45,6 +50,10 @@ const (
 // ErrHumanAuthorizationRequired is returned when a transition is governed at
 // L3 and explicit human authorization has not been granted.
 var ErrHumanAuthorizationRequired = errors.New("cognitive: human authorization required")
+
+// ErrPrivacyRestricted is returned when a proposal payload contains a
+// credential-like key or token and must not be persisted.
+var ErrPrivacyRestricted = errors.New("cognitive: proposal payload contains restricted sensitive data")
 
 // governancePolicy is the small trusted Runtime policy used to classify and
 // execute cognitive changes. It is not a generic policy engine and is not
@@ -95,32 +104,53 @@ func (p governancePolicy) classifyProposal(proposal governance.CognitiveProposal
 }
 
 // classifySeedPayload derives impact from proposal properties interpreted by
-// Runtime code. LLM-supplied metadata cannot lower or raise the level.
+// Runtime code. LLM-supplied metadata cannot lower or raise the level, and
+// payload fields can only escalate a Seed to L3. L2 additionally requires
+// database-verified provenance at execution time (see verifiedSeedProvenance).
 func (p governancePolicy) classifySeedPayload(proposal governance.CognitiveProposal) string {
-	var payload struct {
-		Applicability       string   `json:"applicability"`
-		ExpectedEffect      string   `json:"expected_effect"`
-		SourceExperienceIDs []string `json:"source_experience_ids"`
-		SourceKnowledgeIDs  []string `json:"source_knowledge_ids"`
-		Confidence          float64  `json:"confidence"`
-		Maturity            float64  `json:"maturity"`
-	}
-	if err := json.Unmarshal(proposal.Payload, &payload); err != nil {
+	view, err := decodeSeedPolicyView(proposal.Payload)
+	if err != nil {
 		return GovernanceL3
 	}
-	applicability := strings.ToLower(payload.Applicability)
-	effect := strings.ToLower(payload.ExpectedEffect)
-	if payload.Confidence < seedHighImpactMinimumConfidence ||
-		payload.Maturity < seedHighImpactMinimumMaturity ||
-		uniqueProvenanceCount(payload.SourceExperienceIDs, payload.SourceKnowledgeIDs) < seedHighImpactMinimumSources ||
-		strings.Contains(applicability, "all") ||
-		strings.Contains(applicability, "global") ||
-		strings.Contains(applicability, "security") ||
-		strings.Contains(applicability, "permission") ||
-		strings.Contains(effect, "irreversible") {
+	if view.highImpact() {
 		return GovernanceL3
 	}
 	return GovernanceL2
+}
+
+// seedPolicyView holds the Seed payload properties the trusted policy
+// evaluates. It is a subset of the strict Seed proposal payload.
+type seedPolicyView struct {
+	Name                string   `json:"name"`
+	Description         string   `json:"description"`
+	Disposition         string   `json:"disposition"`
+	Applicability       string   `json:"applicability"`
+	ExpectedEffect      string   `json:"expected_effect"`
+	SourceExperienceIDs []string `json:"source_experience_ids"`
+	SourceKnowledgeIDs  []string `json:"source_knowledge_ids"`
+	Confidence          float64  `json:"confidence"`
+	Maturity            float64  `json:"maturity"`
+}
+
+func decodeSeedPolicyView(raw json.RawMessage) (seedPolicyView, error) {
+	var view seedPolicyView
+	if err := json.Unmarshal(raw, &view); err != nil {
+		return seedPolicyView{}, err
+	}
+	return view, nil
+}
+
+// highImpact treats payload properties as escalation signals only: a low
+// score, thin declared provenance or high-impact wording makes the Seed L3.
+// High declared scores never reduce the level below the default L2 gate.
+func (v seedPolicyView) highImpact() bool {
+	if v.Confidence < seedHighImpactMinimumConfidence ||
+		v.Maturity < seedHighImpactMinimumMaturity ||
+		uniqueProvenanceCount(v.SourceExperienceIDs, v.SourceKnowledgeIDs) < seedHighImpactMinimumSources ||
+		seedTextHighImpact(v.Name, v.Description, v.Disposition, v.Applicability, v.ExpectedEffect) {
+		return true
+	}
+	return false
 }
 
 func (p governancePolicy) classificationReason(level string) string {
@@ -132,7 +162,7 @@ func (p governancePolicy) classificationReason(level string) string {
 	case GovernanceL2:
 		return "local low-risk seed evidence requirements satisfied"
 	default:
-		return "high-impact or untrusted seed classification"
+		return "explicit human authorization required by runtime policy"
 	}
 }
 
@@ -217,9 +247,8 @@ func (p governancePolicy) validateKnowledge(initial knowledge.Status, k knowledg
 	if !knowledgeEvidenceIsSufficient(k) {
 		return knowledge.StatusCandidate
 	}
-	if initial == knowledge.StatusValidated {
-		return knowledge.StatusValidated
-	}
+	// Runtime validation never self-promotes Knowledge to the strongest
+	// "validated" status; explicit validation remains a human review outcome.
 	return knowledge.StatusSupported
 }
 
@@ -228,7 +257,10 @@ func knowledgeEvidenceIsSufficient(k knowledge.Knowledge) bool {
 }
 
 func (p governancePolicy) seedAdoptionDecision(actor string, current seed.Seed) (string, bool, string) {
-	level := p.seedLevel(current)
+	return p.seedAdoptionDecisionAtLevel(actor, current, p.seedLevel(current))
+}
+
+func (p governancePolicy) seedAdoptionDecisionAtLevel(actor string, current seed.Seed, level string) (string, bool, string) {
 	if current.Status != seed.StatusCandidate {
 		return level, false, fmt.Sprintf("seed %s is not candidate (current status %s)", current.ID, current.Status)
 	}
@@ -248,7 +280,10 @@ func (p governancePolicy) seedAdoptionDecision(actor string, current seed.Seed) 
 // actors may always withdraw a Seed; the trusted Runtime actor may withdraw
 // only low-risk (L2) Seeds, while L3 Seeds need explicit human authorization.
 func (p governancePolicy) seedTransitionDecision(actor string, current seed.Seed) (string, bool, string) {
-	level := p.seedLevel(current)
+	return p.seedTransitionDecisionAtLevel(actor, current, p.seedLevel(current))
+}
+
+func (p governancePolicy) seedTransitionDecisionAtLevel(actor string, current seed.Seed, level string) (string, bool, string) {
 	if isHumanActor(actor) {
 		return level, true, "explicit human authorization granted"
 	}
@@ -301,8 +336,7 @@ func (p governancePolicy) seedLevel(current seed.Seed) string {
 	if current.Confidence < seedHighImpactMinimumConfidence ||
 		current.Maturity < seedHighImpactMinimumMaturity ||
 		uniqueProvenanceCount(current.SourceExperienceIDs, current.SourceKnowledgeIDs) < seedHighImpactMinimumSources ||
-		seedScopeIsHighImpact(current.Applicability) ||
-		seedEffectIsHighImpact(current.ExpectedEffect) {
+		seedTextHighImpact(current.Name, current.Description, current.Disposition, current.Applicability, current.ExpectedEffect) {
 		return GovernanceL3
 	}
 	return GovernanceL2
@@ -322,25 +356,59 @@ func uniqueProvenanceCount(groups ...[]string) int {
 	return len(seen)
 }
 
-func seedScopeIsHighImpact(applicability string) bool {
-	value := strings.ToLower(applicability)
-	return strings.Contains(value, "all") ||
-		strings.Contains(value, "global") ||
-		strings.Contains(value, "security") ||
-		strings.Contains(value, "permission")
+// seedTextHighImpact scans all human-readable Seed scope/effect text. Terms
+// are escalation signals only; "all" is matched as a whole token so ordinary
+// words such as "small" or "fallback" do not force L3.
+func seedTextHighImpact(values ...string) bool {
+	for _, value := range values {
+		text := strings.ToLower(value)
+		if containsWord(text, "all") ||
+			strings.Contains(text, "global") ||
+			strings.Contains(text, "security") ||
+			strings.Contains(text, "permission") ||
+			strings.Contains(text, "irreversible") {
+			return true
+		}
+	}
+	return false
 }
 
-func seedEffectIsHighImpact(effect string) bool {
-	return strings.Contains(strings.ToLower(effect), "irreversible")
+func containsWord(text, word string) bool {
+	fields := strings.FieldsFunc(text, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	for _, field := range fields {
+		if field == word {
+			return true
+		}
+	}
+	return false
+}
+
+// nonHumanActorMarkers are actor names or name prefixes that identify a
+// machine actor. Actor identity is an authorization and audit signal; ALAYA
+// is local-first and has no authentication provider.
+var nonHumanActorMarkers = []string{
+	"llm", "mcp", "agent", "runtime", "system", "assistant", "bot", "model",
+	"codex", "claude", "gpt", "chatgpt", "openai", "anthropic", "gemini",
+	"deepseek", "copilot", "llama", "ai",
 }
 
 func isHumanActor(actor string) bool {
-	switch strings.TrimSpace(actor) {
-	case "llm", "mcp", "agent", "runtime", "system":
+	value := strings.ToLower(strings.TrimSpace(actor))
+	if value == "" {
 		return false
-	default:
-		return true
 	}
+	for _, marker := range nonHumanActorMarkers {
+		if value == marker ||
+			strings.HasPrefix(value, marker+":") ||
+			strings.HasPrefix(value, marker+"-") ||
+			strings.HasPrefix(value, marker+"_") ||
+			strings.HasPrefix(value, marker+"/") {
+			return false
+		}
+	}
+	return true
 }
 
 func governanceDecisionReason(level string, passed bool) string {
@@ -358,10 +426,67 @@ func authorizationDecisionReason(authorized bool) string {
 }
 
 func isRuntimeActor(actor string) bool {
-	switch strings.TrimSpace(actor) {
-	case "runtime":
-		return true
-	default:
-		return false
+	return strings.ToLower(strings.TrimSpace(actor)) == "runtime"
+}
+
+// entityEvidenceRefs collects the evidence and provenance identifiers carried
+// by a built entity so governance transitions and audit rows can reference
+// them even when the caller supplied no proposal-level evidence_refs.
+func entityEvidenceRefs(b builtEntity) []string {
+	var refs []string
+	switch {
+	case b.experience != nil:
+		refs = append(refs, b.experience.EvidenceRefs...)
+		refs = append(refs, b.experience.SourceEventIDs...)
+	case b.memory != nil:
+		refs = append(refs, b.memory.SourceExperienceIDs...)
+		refs = append(refs, b.memory.SourceEventIDs...)
+	case b.knowledge != nil:
+		refs = append(refs, b.knowledge.EvidenceRefs...)
+		refs = append(refs, b.knowledge.SourceMemoryIDs...)
+	case b.seed != nil:
+		refs = append(refs, b.seed.SourceExperienceIDs...)
+		refs = append(refs, b.seed.SourceKnowledgeIDs...)
+	case b.evaluation != nil:
+		refs = append(refs, b.evaluation.EvidenceRefs...)
 	}
+	return refs
+}
+
+func mergeEvidenceRefs(base []string, extra ...string) []string {
+	seen := make(map[string]struct{}, len(base)+len(extra))
+	out := make([]string, 0, len(base)+len(extra))
+	for _, group := range [][]string{base, extra} {
+		for _, ref := range group {
+			ref = strings.TrimSpace(ref)
+			if ref == "" {
+				continue
+			}
+			if _, ok := seen[ref]; ok {
+				continue
+			}
+			seen[ref] = struct{}{}
+			out = append(out, ref)
+		}
+	}
+	return out
+}
+
+// proposalGovernanceEvidence returns the evidence references already stamped
+// on a stored proposal (falling back to its proposal-level refs). It lets
+// later human review reuse the evidence captured at proposal creation without
+// rebuilding the entity.
+func proposalGovernanceEvidence(p governance.CognitiveProposal) []string {
+	raw := strings.TrimSpace(p.Metadata["evidence_refs"])
+	if raw == "" {
+		return append([]string(nil), p.EvidenceRefs...)
+	}
+	parts := strings.Split(raw, ",")
+	refs := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if ref := strings.TrimSpace(part); ref != "" {
+			refs = append(refs, ref)
+		}
+	}
+	return mergeEvidenceRefs(refs, p.EvidenceRefs...)
 }

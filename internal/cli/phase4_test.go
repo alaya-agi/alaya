@@ -379,7 +379,7 @@ func TestContextBuildAppliesRuntimeAndGovernanceConfig(t *testing.T) {
 	}, ""))
 	validatedID := approve(createProposalForCLITest(t, sandbox, home, governance.ProposalKnowledge, map[string]any{
 		"title":             "Parser validated note",
-		"claim":             "parser validated claim",
+		"claim":             "parser validated note about governance policy",
 		"evidence_refs":     []string{"event:" + seeded.promptEventID},
 		"source_memory_ids": []string{memID},
 		"confidence":        0.8,

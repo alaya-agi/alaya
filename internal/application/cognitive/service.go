@@ -16,6 +16,7 @@ import (
 	"github.com/alaya-agi/alaya/internal/domain/knowledge"
 	"github.com/alaya-agi/alaya/internal/domain/memory"
 	"github.com/alaya-agi/alaya/internal/domain/seed"
+	"github.com/alaya-agi/alaya/internal/privacy"
 	"github.com/google/uuid"
 )
 
@@ -134,8 +135,8 @@ type EvaluationDetail struct {
 	AuditLogs   []governance.AuditLog            `json:"audit_logs"`
 }
 
-// CreateProposal validates and persists a pending proposal. It never creates
-// authoritative cognitive entities (proposal is not adoption).
+// CreateProposal validates and persists one proposal. Runtime policy may
+// apply authorized L0-L2 changes; L3 and deferred proposals remain pending.
 func (s *Service) CreateProposal(ctx context.Context, in CreateProposalInput) (governance.CognitiveProposal, error) {
 	created, err := s.CreateProposals(ctx, []CreateProposalInput{in})
 	if err != nil {
@@ -144,21 +145,23 @@ func (s *Service) CreateProposal(ctx context.Context, in CreateProposalInput) (g
 	return created[0], nil
 }
 
-// preparedProposal holds a validated pending proposal together with its
-// creation transition and audit record, ready to persist in a transaction.
+// preparedProposal holds a validated proposal plus the Runtime classification
+// computed before entering the storage transaction.
 type preparedProposal struct {
-	proposal   governance.CognitiveProposal
-	level      string
-	apply      bool
-	transition governance.CognitiveTransition
-	audit      governance.AuditLog
+	proposal governance.CognitiveProposal
+	actor    string
+	level    string
+	reason   string
+	apply    bool
+	evidence []string
 }
 
-// CreateProposals validates and persists a batch of pending proposals in one
+// CreateProposals validates and persists a batch of proposals in one
 // transaction. Runtime policy then executes L0/L1/L2 decisions in the same
 // transaction. L3 proposals and proposals whose provenance cannot yet be
-// validated remain pending for later review. Invalid payloads roll back the
-// whole batch; missing provenance records defer the individual proposal.
+// validated remain pending for later review. Invalid or privacy-restricted
+// payloads roll back the whole batch; missing provenance records defer the
+// individual proposal.
 func (s *Service) CreateProposals(ctx context.Context, inputs []CreateProposalInput) ([]governance.CognitiveProposal, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -176,14 +179,37 @@ func (s *Service) CreateProposals(ctx context.Context, inputs []CreateProposalIn
 		prepared = append(prepared, item)
 	}
 
+	results := make([]governance.CognitiveProposal, len(prepared))
 	err := s.store.Transaction(ctx, func(tx Tx) error {
 		// An explicit source_task_id is a foreign key on proposals; check it
 		// up front so a missing task maps to ErrNotFound instead of a raw
 		// SQLite constraint failure. Provenance references remain checked at
 		// approval time.
 		checkedTasks := make(map[string]struct{}, len(prepared))
-		for _, item := range prepared {
+		for i, item := range prepared {
 			p := item.proposal
+			level := item.level
+			reason := item.reason
+			apply := item.apply
+			var deferCause error
+			// L2 Seed classification requires database-verified provenance:
+			// two distinct existing sources, with Knowledge sources limited to
+			// supported or validated status. Payload fields can only escalate.
+			if p.ProposalType == governance.ProposalSeed && level == GovernanceL2 {
+				verified, err := s.verifiedSeedProvenance(ctx, tx, p)
+				if err != nil {
+					if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalidReference) {
+						deferCause = err
+						apply = false
+					} else {
+						return err
+					}
+				} else if verified < seedHighImpactMinimumSources {
+					level = GovernanceL3
+					reason = s.governance.classificationReason(level)
+					apply = false
+				}
+			}
 			if p.SourceTaskID != "" {
 				if _, ok := checkedTasks[p.SourceTaskID]; !ok {
 					if err := requireTask(ctx, tx, p.ID, p.SourceTaskID); err != nil {
@@ -192,55 +218,67 @@ func (s *Service) CreateProposals(ctx context.Context, inputs []CreateProposalIn
 					checkedTasks[p.SourceTaskID] = struct{}{}
 				}
 			}
+			evidence := item.evidence
+			governanceDecisionMetadata(p.Metadata, level, reason, evidence)
+			meta := map[string]string{"proposal_type": string(p.ProposalType)}
+			if p.SourceTaskID != "" {
+				meta["source_task_id"] = p.SourceTaskID
+			}
+			governanceDecisionMetadata(meta, level, reason, evidence)
+			transition := s.newTransition(governance.EntityProposal, p.ID, "", string(p.Status), reason, "proposal.create", item.actor, now, meta)
+			audit := s.newAudit(governance.EntityProposal, p.ID, "proposal.created", item.actor, fmt.Sprintf("%s proposal: %s", p.ProposalType, reason), now, meta)
 			if err := tx.CreateProposal(ctx, p); err != nil {
 				return err
 			}
-			if err := recordTransition(ctx, tx, item.transition); err != nil {
+			if err := recordTransition(ctx, tx, transition); err != nil {
 				return err
 			}
-			if err := recordAudit(ctx, tx, item.audit); err != nil {
+			if err := recordAudit(ctx, tx, audit); err != nil {
 				return err
 			}
-			if item.apply {
-				if err := s.applyGovernanceDecision(ctx, tx, item.proposal, item.level, now); err != nil {
+			final := p
+			if apply {
+				applied, err := s.applyGovernanceDecision(ctx, tx, p, level, evidence, now)
+				if err != nil {
 					if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalidReference) {
-						if deferErr := s.deferProposalValidation(ctx, tx, item.proposal, item.level, err, now); deferErr != nil {
+						deferred, deferErr := s.deferProposalValidation(ctx, tx, p, level, evidence, err, now)
+						if deferErr != nil {
 							return deferErr
 						}
-						continue
+						final = deferred
+					} else {
+						return err
 					}
-					return err
+				} else {
+					final = applied
 				}
+			} else if deferCause != nil {
+				deferred, deferErr := s.deferProposalValidation(ctx, tx, p, level, evidence, deferCause, now)
+				if deferErr != nil {
+					return deferErr
+				}
+				final = deferred
 			}
+			results[i] = final
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	out := make([]governance.CognitiveProposal, 0, len(prepared))
-	for _, item := range prepared {
-		p := item.proposal
-		if item.apply {
-			if stored, err := s.store.GetProposal(ctx, p.ID); err != nil {
-				return nil, err
-			} else {
-				p = *stored
-			}
-		}
+	for _, p := range results {
 		s.logger.Info("proposal created",
 			"proposal_id", p.ID,
 			"proposal_type", string(p.ProposalType),
 			"source_task_id", p.SourceTaskID,
 		)
-		out = append(out, p)
 	}
-	return out, nil
+	return results, nil
 }
 
-// prepareProposal validates one proposal input and prepares the pending
-// proposal plus its creation transition and audit record without touching the
-// database.
+// prepareProposal validates one proposal input and derives its initial
+// classification without touching the database. Seed L2 proposals are
+// re-verified against transaction-visible provenance in CreateProposals.
 func (s *Service) prepareProposal(in CreateProposalInput, now time.Time) (preparedProposal, error) {
 	p := governance.CognitiveProposal{
 		ID:           s.newID(),
@@ -257,36 +295,126 @@ func (s *Service) prepareProposal(in CreateProposalInput, now time.Time) (prepar
 	if err := p.Validate(); err != nil {
 		return preparedProposal{}, err
 	}
-	// Validate payload semantics up front without touching the database.
-	if _, err := buildEntity(p, "validation-preview", now); err != nil {
+	preview, err := buildEntity(p, "validation-preview", now)
+	if err != nil {
 		return preparedProposal{}, err
 	}
-	actor := actorOrDefault(in.Actor)
-	metadata := map[string]string{
-		"proposal_type": string(p.ProposalType),
+	if containsSensitiveProposalFields(p) {
+		return preparedProposal{}, ErrPrivacyRestricted
 	}
-	if p.SourceTaskID != "" {
-		metadata["source_task_id"] = p.SourceTaskID
-	}
+	evidence := mergeEvidenceRefs(p.EvidenceRefs, entityEvidenceRefs(preview)...)
 	level, reason := s.governance.classifyProposalForAudit(p)
-	governanceDecisionMetadata(p.Metadata, level, reason, p.EvidenceRefs)
-	governanceDecisionMetadata(metadata, level, reason, p.EvidenceRefs)
-	transition := s.newTransition(governance.EntityProposal, p.ID, "", string(p.Status), reason, "proposal.create", actor, now, metadata)
-	audit := s.newAudit(governance.EntityProposal, p.ID, "proposal.created", actor, fmt.Sprintf("%s proposal: %s", p.ProposalType, reason), now, metadata)
-	return preparedProposal{proposal: p, level: level, apply: s.governance.autoApply(p), transition: transition, audit: audit}, nil
+	return preparedProposal{
+		proposal: p,
+		actor:    actorOrDefault(in.Actor),
+		level:    level,
+		reason:   reason,
+		apply:    level != GovernanceL3,
+		evidence: evidence,
+	}, nil
 }
 
-func (s *Service) deferProposalValidation(ctx context.Context, tx Tx, p governance.CognitiveProposal, level string, cause error, now time.Time) error {
+// containsSensitiveProposalFields rejects proposal payloads, metadata or
+// evidence refs that carry credential-like keys or values so they are never
+// persisted in proposals, transitions, audits or entities.
+func containsSensitiveProposalFields(p governance.CognitiveProposal) bool {
+	var value any
+	if err := json.Unmarshal(p.Payload, &value); err == nil && privacy.ContainsSensitive(value) {
+		return true
+	}
+	if privacy.ContainsSensitive(p.Metadata) {
+		return true
+	}
+	for _, ref := range p.EvidenceRefs {
+		if privacy.ContainsSensitive(ref) {
+			return true
+		}
+	}
+	return false
+}
+
+// verifiedSeedProvenance counts distinct trusted provenance sources that exist
+// in the database. A Knowledge source only counts when its status is supported
+// or validated; candidate, rejected or deprecated claims do not satisfy L2.
+func (s *Service) verifiedSeedProvenance(ctx context.Context, tx Tx, p governance.CognitiveProposal) (int, error) {
+	view, err := decodeSeedPolicyView(p.Payload)
+	if err != nil {
+		return 0, fmt.Errorf("invalid seed proposal payload: %w", err)
+	}
+	count, err := s.verifiedProvenanceCount(ctx, tx, view.SourceExperienceIDs, view.SourceKnowledgeIDs)
+	if err != nil {
+		return 0, fmt.Errorf("proposal %q: %w", p.ID, err)
+	}
+	return count, nil
+}
+
+// verifiedProvenanceCount counts distinct database-verified provenance sources.
+// Knowledge only counts in supported or validated status.
+func (s *Service) verifiedProvenanceCount(ctx context.Context, tx Tx, sourceExperienceIDs, sourceKnowledgeIDs []string) (int, error) {
+	seen := make(map[string]struct{}, len(sourceExperienceIDs)+len(sourceKnowledgeIDs))
+	for _, id := range sourceExperienceIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		ok, err := tx.ExperienceExists(ctx, id)
+		if err != nil {
+			return 0, fmt.Errorf("check seed source experience %q: %w", id, err)
+		}
+		if !ok {
+			return 0, fmt.Errorf("%w: missing experience %q", ErrNotFound, id)
+		}
+		seen["experience:"+id] = struct{}{}
+	}
+	for _, id := range sourceKnowledgeIDs {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		item, err := tx.GetKnowledge(ctx, id)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return 0, fmt.Errorf("%w: missing knowledge %q", ErrNotFound, id)
+			}
+			return 0, fmt.Errorf("check seed source knowledge %q: %w", id, err)
+		}
+		if item.Status != knowledge.StatusSupported && item.Status != knowledge.StatusValidated {
+			continue
+		}
+		seen["knowledge:"+id] = struct{}{}
+	}
+	return len(seen), nil
+}
+
+// verifiedSeedLevel applies the trusted payload/field policy and then verifies
+// database-backed provenance for L2. Weak or missing sources only escalate a
+// Seed to L3; payload fields can never lower the level.
+func (s *Service) verifiedSeedLevel(ctx context.Context, tx Tx, current seed.Seed) (string, error) {
+	level := s.governance.seedLevel(current)
+	if level == GovernanceL3 {
+		return level, nil
+	}
+	count, err := s.verifiedProvenanceCount(ctx, tx, current.SourceExperienceIDs, current.SourceKnowledgeIDs)
+	if err != nil {
+		return "", err
+	}
+	if count < seedHighImpactMinimumSources {
+		return GovernanceL3, nil
+	}
+	return GovernanceL2, nil
+}
+
+func (s *Service) deferProposalValidation(ctx context.Context, tx Tx, p governance.CognitiveProposal, level string, evidence []string, cause error, now time.Time) (governance.CognitiveProposal, error) {
 	reason := fmt.Sprintf("runtime validation deferred: %v", cause)
 	meta := cloneMetadata(p.Metadata)
-	governanceDecisionMetadata(meta, level, reason, p.EvidenceRefs)
+	governanceDecisionMetadata(meta, level, reason, evidence)
 	meta["decision_status"] = "deferred"
 	updated := p
 	updated.Metadata = meta
 	if err := tx.UpdateProposal(ctx, updated); err != nil {
-		return err
+		return governance.CognitiveProposal{}, err
 	}
-	return recordAudit(ctx, tx, s.newAudit(
+	if err := recordAudit(ctx, tx, s.newAudit(
 		governance.EntityProposal,
 		p.ID,
 		"proposal.validation_deferred",
@@ -294,94 +422,101 @@ func (s *Service) deferProposalValidation(ctx context.Context, tx Tx, p governan
 		reason,
 		now,
 		meta,
-	))
+	)); err != nil {
+		return governance.CognitiveProposal{}, err
+	}
+	return updated, nil
 }
 
 // applyGovernanceDecision executes an autonomous Runtime decision for a
 // pending proposal. L3 deliberately does nothing so the proposal remains
 // available to the existing human review interface.
-func (s *Service) applyGovernanceDecision(ctx context.Context, tx Tx, p governance.CognitiveProposal, level string, now time.Time) error {
+func (s *Service) applyGovernanceDecision(ctx context.Context, tx Tx, p governance.CognitiveProposal, level string, evidence []string, now time.Time) (governance.CognitiveProposal, error) {
 	if level == GovernanceL3 {
-		return nil
+		return p, nil
 	}
 	switch p.ProposalType {
 	case governance.ProposalKnowledge:
-		return s.applyKnowledgeDecision(ctx, tx, p, level, now)
+		return s.applyKnowledgeDecision(ctx, tx, p, level, evidence, now)
 	case governance.ProposalSeed:
-		return s.applySeedProposalDecision(ctx, tx, p, level, now)
+		return s.applySeedProposalDecision(ctx, tx, p, level, evidence, now)
 	default:
-		return s.applyProposal(ctx, tx, p, level, GovernanceL0, "proposal.applied", actorRuntime, now)
+		return s.applyProposal(ctx, tx, p, level, GovernanceL0, "proposal.applied", actorRuntime, evidence, now)
 	}
 }
 
-func (s *Service) applyKnowledgeDecision(ctx context.Context, tx Tx, p governance.CognitiveProposal, level string, now time.Time) error {
+func (s *Service) applyKnowledgeDecision(ctx context.Context, tx Tx, p governance.CognitiveProposal, level string, evidence []string, now time.Time) (governance.CognitiveProposal, error) {
 	entityID := s.newID()
 	built, err := buildEntity(p, entityID, now)
 	if err != nil {
-		return err
+		return governance.CognitiveProposal{}, err
 	}
 	built.knowledge.Status = s.governance.validateKnowledge(built.knowledge.Status, *built.knowledge)
 	built.initialStatus = string(built.knowledge.Status)
 	built.knowledge.UpdatedAt = now
-	return s.applyBuiltEntity(ctx, tx, p, built, level, "knowledge.validated", actorRuntime, now)
+	return s.applyBuiltEntity(ctx, tx, p, built, level, "knowledge.validated", actorRuntime, evidence, now)
 }
 
-func (s *Service) applySeedProposalDecision(ctx context.Context, tx Tx, p governance.CognitiveProposal, level string, now time.Time) error {
+func (s *Service) applySeedProposalDecision(ctx context.Context, tx Tx, p governance.CognitiveProposal, level string, evidence []string, now time.Time) (governance.CognitiveProposal, error) {
 	if level != GovernanceL2 {
-		return fmt.Errorf("governance: proposal %s evaluated as %s for seed execution", p.ID, level)
+		return governance.CognitiveProposal{}, fmt.Errorf("governance: proposal %s evaluated as %s for seed execution", p.ID, level)
 	}
 	entityID := s.newID()
 	built, err := buildEntity(p, entityID, now)
 	if err != nil {
-		return err
+		return governance.CognitiveProposal{}, err
 	}
 	if built.seed == nil {
-		return fmt.Errorf("governance: proposal %s did not build a seed", p.ID)
+		return governance.CognitiveProposal{}, fmt.Errorf("governance: proposal %s did not build a seed", p.ID)
 	}
-	_, authorized, reason := s.governance.seedAdoptionDecision(actorRuntime, *built.seed)
+	_, authorized, reason := s.governance.seedAdoptionDecisionAtLevel(actorRuntime, *built.seed, level)
 	if !authorized {
-		return fmt.Errorf("governance: runtime seed adoption rejected for proposal %s: %s", p.ID, reason)
+		return governance.CognitiveProposal{}, fmt.Errorf("governance: runtime seed adoption rejected for proposal %s: %s", p.ID, reason)
 	}
-	if err := s.applyBuiltEntity(ctx, tx, p, built, level, "seed.proposal.applied", actorRuntime, now); err != nil {
-		return err
+	applied, err := s.applyBuiltEntity(ctx, tx, p, built, level, "seed.proposal.applied", actorRuntime, evidence, now)
+	if err != nil {
+		return governance.CognitiveProposal{}, err
 	}
 	note := "runtime supervised low-risk seed adoption"
-	return s.adoptSeedInTransaction(ctx, tx, *built.seed, GovernanceL2, reason, actorRuntime, now, note, p.EvidenceRefs)
+	if err := s.adoptSeedInTransaction(ctx, tx, *built.seed, GovernanceL2, reason, actorRuntime, now, note, evidence); err != nil {
+		return governance.CognitiveProposal{}, err
+	}
+	return applied, nil
 }
 
-func (s *Service) applyProposal(ctx context.Context, tx Tx, p governance.CognitiveProposal, level, expectedLevel, trigger, actor string, now time.Time) error {
+func (s *Service) applyProposal(ctx context.Context, tx Tx, p governance.CognitiveProposal, level, expectedLevel, trigger, actor string, evidence []string, now time.Time) (governance.CognitiveProposal, error) {
 	if level != expectedLevel {
-		return fmt.Errorf("governance: proposal %s evaluated as %s for %s execution", p.ID, level, expectedLevel)
+		return governance.CognitiveProposal{}, fmt.Errorf("governance: proposal %s evaluated as %s for %s execution", p.ID, level, expectedLevel)
 	}
 	entityID := s.newID()
 	built, err := buildEntity(p, entityID, now)
 	if err != nil {
-		return err
+		return governance.CognitiveProposal{}, err
 	}
-	return s.applyBuiltEntity(ctx, tx, p, built, level, trigger, actor, now)
+	return s.applyBuiltEntity(ctx, tx, p, built, level, trigger, actor, evidence, now)
 }
 
-func (s *Service) applyBuiltEntity(ctx context.Context, tx Tx, p governance.CognitiveProposal, b builtEntity, level, trigger, actor string, now time.Time) error {
+func (s *Service) applyBuiltEntity(ctx context.Context, tx Tx, p governance.CognitiveProposal, b builtEntity, level, trigger, actor string, evidence []string, now time.Time) (governance.CognitiveProposal, error) {
 	if err := validateReferences(ctx, tx, p.ID, b); err != nil {
-		return err
+		return governance.CognitiveProposal{}, err
 	}
 	reason := governanceDecisionReason(level, true)
-	setEntityGovernanceMetadata(&b, p.ID, level, reason, p.EvidenceRefs)
+	setEntityGovernanceMetadata(&b, p.ID, level, reason, evidence)
 	if err := createEntity(ctx, tx, b); err != nil {
-		return err
+		return governance.CognitiveProposal{}, err
 	}
 	applied := p
 	if err := applied.Approve(now); err != nil {
-		return err
+		return governance.CognitiveProposal{}, err
 	}
 	applied.Metadata = cloneMetadata(p.Metadata)
-	governanceDecisionMetadata(applied.Metadata, level, reason, p.EvidenceRefs)
+	governanceDecisionMetadata(applied.Metadata, level, reason, evidence)
 	applied.Metadata["decision_status"] = "auto_applied"
 	if err := tx.UpdateProposal(ctx, applied); err != nil {
-		return err
+		return governance.CognitiveProposal{}, err
 	}
 	proposalMeta := map[string]string{"proposal_type": string(p.ProposalType)}
-	governanceDecisionMetadata(proposalMeta, level, reason, p.EvidenceRefs)
+	governanceDecisionMetadata(proposalMeta, level, reason, evidence)
 	proposalMeta["decision_status"] = "auto_applied"
 	entityMeta := entityGovernanceMetadata(b)
 	entityMeta["decision_status"] = "auto_applied"
@@ -398,13 +533,13 @@ func (s *Service) applyBuiltEntity(ctx context.Context, tx Tx, p governance.Cogn
 	}
 	for _, record := range records {
 		if err := recordTransition(ctx, tx, record.transition); err != nil {
-			return err
+			return governance.CognitiveProposal{}, err
 		}
 		if err := recordAudit(ctx, tx, record.audit); err != nil {
-			return err
+			return governance.CognitiveProposal{}, err
 		}
 	}
-	return nil
+	return applied, nil
 }
 
 // ApproveProposal accepts a pending proposal and applies it to authoritative
@@ -431,6 +566,9 @@ func (s *Service) ApproveProposal(ctx context.Context, id string, opts ReviewOpt
 		if err != nil {
 			return err
 		}
+		if containsSensitiveProposalFields(*p) {
+			return ErrPrivacyRestricted
+		}
 		if err := p.Approve(now); err != nil {
 			return err
 		}
@@ -439,9 +577,10 @@ func (s *Service) ApproveProposal(ctx context.Context, id string, opts ReviewOpt
 		if err != nil {
 			return err
 		}
+		evidence := mergeEvidenceRefs(proposalGovernanceEvidence(*p), entityEvidenceRefs(built)...)
 		level, _ := s.governance.classifyProposalForAudit(*p)
 		authorizationReason := authorizationDecisionReason(true)
-		setEntityGovernanceMetadata(&built, p.ID, level, authorizationReason, p.EvidenceRefs)
+		setEntityGovernanceMetadata(&built, p.ID, level, authorizationReason, evidence)
 		if err := validateReferences(ctx, tx, p.ID, built); err != nil {
 			return err
 		}
@@ -454,19 +593,22 @@ func (s *Service) ApproveProposal(ctx context.Context, id string, opts ReviewOpt
 			reason = "proposal accepted"
 		}
 		proposalMeta := map[string]string{"proposal_type": string(p.ProposalType)}
-		governanceDecisionMetadata(proposalMeta, level, authorizationReason, p.EvidenceRefs)
+		governanceDecisionMetadata(proposalMeta, level, authorizationReason, evidence)
 		proposalMeta["decision_status"] = "human_approved"
+		proposalMeta["actor_role"] = "human"
 		if note != "" {
 			proposalMeta["human_note"] = note
 		}
 		entityMeta := entityGovernanceMetadata(built)
 		entityMeta["decision_status"] = "human_approved"
+		entityMeta["actor_role"] = "human"
 		if note != "" {
 			entityMeta["human_note"] = note
 		}
 		p.Metadata = cloneMetadata(p.Metadata)
-		governanceDecisionMetadata(p.Metadata, level, authorizationReason, p.EvidenceRefs)
+		governanceDecisionMetadata(p.Metadata, level, authorizationReason, evidence)
 		p.Metadata["decision_status"] = "human_approved"
+		p.Metadata["actor_role"] = "human"
 		if note != "" {
 			p.Metadata["human_note"] = note
 		}
@@ -538,14 +680,17 @@ func (s *Service) RejectProposal(ctx context.Context, id string, opts ReviewOpti
 		}
 		level, _ := s.governance.classifyProposalForAudit(*p)
 		authorizationReason := authorizationDecisionReason(true)
-		governanceDecisionMetadata(meta, level, authorizationReason, p.EvidenceRefs)
+		evidence := proposalGovernanceEvidence(*p)
+		governanceDecisionMetadata(meta, level, authorizationReason, evidence)
 		meta["decision_status"] = "human_rejected"
+		meta["actor_role"] = "human"
 		if note != "" {
 			meta["human_note"] = note
 		}
 		p.Metadata = cloneMetadata(p.Metadata)
-		governanceDecisionMetadata(p.Metadata, level, authorizationReason, p.EvidenceRefs)
+		governanceDecisionMetadata(p.Metadata, level, authorizationReason, evidence)
 		p.Metadata["decision_status"] = "human_rejected"
+		p.Metadata["actor_role"] = "human"
 		if note != "" {
 			p.Metadata["human_note"] = note
 		}

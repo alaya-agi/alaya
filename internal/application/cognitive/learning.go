@@ -104,7 +104,11 @@ func (s *Service) AdoptSeed(ctx context.Context, id string, opts ReviewOptions) 
 		if !isHumanActor(actor) {
 			return fmt.Errorf("%w: seed governance changes require a human actor", ErrHumanAuthorizationRequired)
 		}
-		level, authorized, decisionReason := s.governance.seedAdoptionDecision(actor, *current)
+		level, err := s.verifiedSeedLevel(ctx, tx, *current)
+		if err != nil {
+			return fmt.Errorf("adopt seed %q: %w", id, err)
+		}
+		level, authorized, decisionReason := s.governance.seedAdoptionDecisionAtLevel(actor, *current, level)
 		if !authorized {
 			return fmt.Errorf("adopt seed %q: %w: %s", id, seed.ErrInvalidTransition, decisionReason)
 		}
@@ -146,13 +150,19 @@ func (s *Service) adoptSeedInTransaction(ctx context.Context, tx Tx, current see
 		"seed_name":   current.Name,
 		"origin_type": current.OriginType,
 	}
+	governanceDecisionMetadata(meta, level, decisionReason, evidence)
 	if proposalID := current.Metadata["proposal_id"]; proposalID != "" {
 		meta["proposal_id"] = proposalID
+	}
+	switch {
+	case isHumanActor(actor):
+		meta["actor_role"] = "human"
+	case isRuntimeActor(actor):
+		meta["actor_role"] = "runtime"
 	}
 	if note != "" {
 		meta["decision_note"] = note
 	}
-	governanceDecisionMetadata(meta, level, decisionReason, evidence)
 	meta["decision_status"] = "adopted"
 	transitions := []governance.CognitiveTransition{
 		s.newTransition(governance.EntitySeed, current.ID, string(from), string(seed.StatusValidated), reason, "seed.adopted", actor, now, meta),
@@ -229,7 +239,11 @@ func (s *Service) transitionSeed(ctx context.Context, id string, opts ReviewOpti
 		if err := next.Transition(act.target, now); err != nil {
 			return fmt.Errorf("%s seed %q: %w", act.action, id, err)
 		}
-		level, authorized, decisionReason := s.governance.seedTransitionDecision(actor, *current)
+		level, err := s.verifiedSeedLevel(ctx, tx, *current)
+		if err != nil {
+			return fmt.Errorf("%s seed %q: %w", act.action, id, err)
+		}
+		level, authorized, decisionReason := s.governance.seedTransitionDecisionAtLevel(actor, *current, level)
 		if !authorized {
 			return fmt.Errorf("%w: %s", ErrHumanAuthorizationRequired, decisionReason)
 		}
@@ -244,6 +258,11 @@ func (s *Service) transitionSeed(ctx context.Context, id string, opts ReviewOpti
 			"seed_name":   current.Name,
 			"origin_type": current.OriginType,
 		}
+		evidence := seedProposalEvidenceRefs(ctx, tx, *current)
+		governanceDecisionMetadata(meta, level, decisionReason, evidence)
+		if proposalID := strings.TrimSpace(current.Metadata["proposal_id"]); proposalID != "" {
+			meta["proposal_id"] = proposalID
+		}
 		switch {
 		case isHumanActor(actor):
 			meta["actor_role"] = "human"
@@ -253,8 +272,6 @@ func (s *Service) transitionSeed(ctx context.Context, id string, opts ReviewOpti
 		if note != "" {
 			meta["decision_note"] = note
 		}
-		evidence := seedProposalEvidenceRefs(ctx, tx, *current)
-		governanceDecisionMetadata(meta, level, decisionReason, evidence)
 		meta["decision_status"] = string(act.target)
 		tr := s.newTransition(governance.EntitySeed, id, string(from), string(act.target), reason, act.trigger, actor, now, meta)
 		if err := recordTransition(ctx, tx, tr); err != nil {
@@ -280,6 +297,16 @@ func seedProposalEvidenceRefs(ctx context.Context, tx Tx, current seed.Seed) []s
 	p, err := tx.GetProposal(ctx, proposalID)
 	if err != nil || p == nil {
 		return nil
+	}
+	if raw := strings.TrimSpace(p.Metadata["evidence_refs"]); raw != "" {
+		parts := strings.Split(raw, ",")
+		refs := make([]string, 0, len(parts))
+		for _, part := range parts {
+			if ref := strings.TrimSpace(part); ref != "" {
+				refs = append(refs, ref)
+			}
+		}
+		return mergeEvidenceRefs(refs, p.EvidenceRefs...)
 	}
 	return append([]string(nil), p.EvidenceRefs...)
 }

@@ -530,34 +530,59 @@ transaction that stores proposals and their creation transitions/audits.
   Knowledge is L1; local low-risk Seed is L2; high-impact Seed, protected-policy
   Memory/Knowledge, and unknown proposal types are L3. Memory/Knowledge payloads
   containing policy-boundary phrases (`security policy`, `permission policy`, `access
-  control policy`, `governance policy`, `permission boundary`) are L3. Seed L3 triggers
-  are: confidence `< 0.4`, maturity `< 0.2`, fewer than 2 unique provenance sources,
-  applicability containing `all`/`global`/`security`/`permission`, or expected effect
-  containing `irreversible`. `governance.require_seed_approval: true` forces all Seeds
-  to L3; the default is `false`.
+  control policy`, `governance policy`, `permission boundary`) are L3. Seed payload
+  fields are escalation signals only: confidence `< 0.4`, maturity `< 0.2`, fewer than
+  2 unique declared provenance sources, or any human-readable Seed text (`name`,
+  `description`, `disposition`, `applicability`, `expected_effect`) containing the
+  whole token `all` or the substrings `global`/`security`/`permission`/`irreversible`
+  force L3. L2 additionally requires database-verified provenance: at least 2 distinct
+  existing source Experiences and/or Knowledge items whose Knowledge sources are
+  `supported` or `validated` (candidate/rejected/deprecated Knowledge does not count).
+  The same database-verified check applies to Runtime Seed rejection/retirement.
+  `governance.require_seed_approval: true` forces all Seeds to L3; the default is
+  `false`. Payload metadata cannot lower a level.
 - **Automatic execution:** L0–L2 proposals are applied in the creation transaction.
   Experience/Memory/Evaluation are created directly. Knowledge is created `supported`
   when confidence `>= 0.7`, at least one evidence ref and at least one source Memory
-  exist; otherwise it stays `candidate` (explicit `rejected`/`deprecated` are
-  preserved, and explicit `validated` requires sufficient evidence). L2 Seeds are
-  created as candidate and adopted `candidate -> validated -> active` in the same
-  transaction. L3 stays `pending` for human review.
+  exist; otherwise it stays `candidate`. Runtime never self-promotes Knowledge to
+  `validated` (explicit `rejected`/`deprecated` are preserved); `validated` is recorded
+  only through explicit human approval. L2 Seeds are created as candidate and adopted
+  `candidate -> validated -> active` in the same transaction. L3 stays `pending` for
+  human review. Results are returned from the transaction without a post-commit
+  proposal re-read.
 - **Missing provenance:** validated payloads with missing database references are not
   rolled back as errors; only that proposal is deferred (`pending`,
   `decision_status=deferred`, audit `proposal.validation_deferred`). Invalid payloads
   still roll back the whole batch, preserving existing transaction guarantees.
 - **Trusted metadata and audit:** reserved keys `governance_level`, `policy_version`,
-  `decision_reason`, `evidence_refs` and `decision_status` are stripped from caller/LLM
-  metadata and stamped only by Runtime. Transitions and audit logs record level,
-  policy version, decision reason, evidence refs, trigger and actor; Seed adoption and
-  withdrawal are traceable to the originating proposal's evidence.
+  `decision_reason`, `evidence_refs`, `decision_status`, `proposal_id`, `actor_role`,
+  `human_note` and `decision_note` are stripped from caller/LLM metadata and stamped
+  only by Runtime. Transitions and audit logs record level, policy version, decision
+  reason, evidence refs, trigger and actor; Seed adoption and withdrawal are traceable
+  to the originating proposal's id, evidence and actor role. Governance/audit evidence
+  refs merge proposal-level refs with payload/provenance IDs (Experience evidence and
+  source events; Memory source experiences/events; Knowledge evidence/source memories;
+  Seed source experiences/knowledge; Evaluation evidence), deduplicated without
+  mutating entity provenance fields. Free-form `evidence_refs` are not DB-validated.
+- **Privacy gate:** shared credential detection/redaction rules moved to
+  `internal/privacy` and are used by both hooks and proposal creation. Proposal
+  payloads, metadata or evidence refs matching credential-like keys or token patterns
+  fail with `ErrPrivacyRestricted` before persistence (whole batch rolls back). This is
+  a heuristic credential/token gate, not full PII scanning.
 - **Human boundaries:** `ApproveProposal`, `RejectProposal` and explicit `AdoptSeed`
-  require a human actor (`llm`, `mcp`, `agent`, `runtime` and `system` are rejected
-  with `ErrHumanAuthorizationRequired`). Runtime may reject/retire low-risk L2 Seeds
-  but not L3 Seeds. No MCP tool exposes approval, rejection or adoption.
+  require a human actor. Actor matching is trimmed and case-insensitive; exact machine
+  names or names prefixed with `:`/`-`/`_`/`/` from `llm`, `mcp`, `agent`, `runtime`,
+  `system`, `assistant`, `bot`, `model`, `codex`, `claude`, `gpt`, `chatgpt`,
+  `openai`, `anthropic`, `gemini`, `deepseek`, `copilot`, `llama` and `ai` are rejected with
+  `ErrHumanAuthorizationRequired`, and empty actors default to `system` (non-human).
+  Runtime may reject/retire L2 Seeds only when database-verified provenance passes;
+  L3 Seeds require a human actor. No MCP tool exposes approval, rejection or adoption.
+  Actor identity remains caller-asserted locally (no authentication provider).
 - **As-built limits:** no content-level Memory deduplication/merge, Knowledge conflict
   or stale status, Seed suspension/downgrade state, background monitoring/sampling
   scheduler, or separate counter-evidence store was added. Existing statuses and
-  provenance are reused; privacy/redaction remains at hook ingestion; historical
-  pending proposals are not auto-approved. `docs/GOVERNANCE_REVISION_REPORT.md` records
-  the full test evidence and limitations.
+  provenance are reused; historical pending proposals are not auto-approved;
+  high-impact detection remains an English keyword/threshold heuristic; privacy gating
+  is credential/token-based rather than full PII detection; `evidence_refs` are
+  freeform. `docs/GOVERNANCE_REVISION_REPORT.md` records the full test evidence and
+  limitations.

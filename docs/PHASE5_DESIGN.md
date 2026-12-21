@@ -334,7 +334,9 @@ Mapping: handler trims and validates inputs, then calls
 (`Type`, `Payload` marshalled to JSON, `SourceTaskID: task_id`, `Actor: "mcp"`,
 `Metadata: {"submitted_via": "mcp"}` plus `"summary"` when provided). All proposals
 are created in a single transaction: invalid payloads/persistence failures roll back
-the whole batch, while missing provenance defers only that proposal. `type` accepts
+the whole batch, while missing provenance defers only that proposal. Credential-like
+payloads, proposal metadata (including `summary`) or evidence refs fail with
+`ErrPrivacyRestricted` and roll back the whole batch. `type` accepts
 `memory`, `knowledge`, `seed`, `evaluation` case-insensitively (trimmed and
 lowercased; `experience` is rejected here and belongs to
 `alaya_submit_experience`); unknown types return an explicit supported-types error.

@@ -837,6 +837,21 @@ func TestProposeLearningTool(t *testing.T) {
 	if metadata["governance_level"] != cognitive.GovernanceL0 || metadata["decision_status"] != "deferred" {
 		t.Errorf("deferred proposal governance metadata = %v", metadata)
 	}
+	wantEvidence := "exp-x," + eventID
+	if metadata["evidence_refs"] != wantEvidence {
+		t.Errorf("deferred proposal evidence_refs = %q, want %q", metadata["evidence_refs"], wantEvidence)
+	}
+	var auditMetaJSON string
+	if err := env.db.QueryRowContext(env.ctx, `SELECT metadata FROM audit_logs WHERE entity_id = ? AND action = 'proposal.validation_deferred'`, out.Proposals[0].ID).Scan(&auditMetaJSON); err != nil {
+		t.Fatalf("read deferred audit metadata: %v", err)
+	}
+	var auditMeta map[string]string
+	if err := json.Unmarshal([]byte(auditMetaJSON), &auditMeta); err != nil {
+		t.Fatalf("decode deferred audit metadata: %v", err)
+	}
+	if auditMeta["evidence_refs"] != wantEvidence {
+		t.Errorf("deferred audit evidence_refs = %q, want %q", auditMeta["evidence_refs"], wantEvidence)
+	}
 	var actor string
 	if err := env.db.QueryRowContext(env.ctx, `SELECT actor FROM audit_logs WHERE entity_id = ? AND action = 'proposal.created'`, out.Proposals[0].ID).Scan(&actor); err != nil {
 		t.Fatalf("read audit actor: %v", err)

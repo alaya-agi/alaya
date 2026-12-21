@@ -153,6 +153,10 @@ type Tx interface {
 	CreateSeed(ctx context.Context, s seed.Seed) error
 	CreateEvaluation(ctx context.Context, e evaluation.Record) error
 
+	// GetKnowledge loads a Knowledge entity with provenance inside the
+	// transaction so Seed policy can evaluate trusted source status.
+	GetKnowledge(ctx context.Context, id string) (*knowledge.Knowledge, error)
+
 	// Seed lifecycle transitions used by the governed adoption workflow.
 	GetSeed(ctx context.Context, id string) (*seed.Seed, error)
 	UpdateSeedStatus(ctx context.Context, s seed.Seed, expectedFrom seed.Status) error
