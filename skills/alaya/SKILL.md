@@ -28,6 +28,9 @@ to treat what they return.
 5. After meaningful work, submit a concise Experience with `alaya_submit_experience`:
    pass the `task_id` and a short `summary`, plus what the situation was, what you did,
    the outcome, the lesson, and the event IDs or evidence references that support it.
+   Hooks do not expose their event IDs to you; if no event ID is visible and the tool
+   requires one, first call `alaya_submit_event` with a meaningful event type (for
+   example `task.completed`) and use the returned event ID. Never fabricate IDs.
    Keep it factual and specific.
 
 ## Proposing learning

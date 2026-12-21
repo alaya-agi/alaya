@@ -309,7 +309,7 @@ Add hooks to `~/.codex/hooks.json` (`$CODEX_HOME/hooks.json`):
 
 Codex requires reviewing and trusting non-managed hooks in `/hooks` before they run. Place the Skill directory according to your Codex setup (the same portable `skills/alaya/SKILL.md` file). If `alaya` is not on the agent's PATH, use its absolute path in the hook command; for a non-default data directory pass `--home <dir>` to the hook command or set `ALAYA_HOME`.
 
-**Verification status:** Claude Code 2.1.346 has passed real local Windows integration verification. Codex 0.179.0-alpha.5.1 has passed MCP registration/discovery only; its isolated `codex exec` authentication is still an open integration-verification item, so real Codex task execution, lifecycle capture and learning-loop behavior are not yet claimed.
+**Verification status:** Claude Code 2.1.346 has passed real local Windows integration verification. A P8.1 readiness probe on Claude Code 2.1.353 also verified MCP tool discovery, `alaya` Skill loading, core hook capture and accepted Experience submission (see [`docs/PHASE8_OPERATIONAL_READINESS.md`](docs/PHASE8_OPERATIONAL_READINESS.md)). Codex 0.179.0-alpha.5.1 has passed MCP registration/discovery only; its isolated `codex exec` authentication is still an open integration-verification item, so real Codex task execution, lifecycle capture and learning-loop behavior are not yet claimed.
 
 ### Hook behavior and capture policy
 
@@ -440,3 +440,7 @@ Design documents:
 - [`docs/PHASE5_DESIGN.md`](docs/PHASE5_DESIGN.md) — MCP server tool contracts, go-sdk facts and test matrix.
 - [`docs/PHASE6_DESIGN.md`](docs/PHASE6_DESIGN.md) — Claude Code / Codex hook adapters, redaction and capture policy, Skill and installation notes.
 - [`docs/PHASE7_DESIGN.md`](docs/PHASE7_DESIGN.md) — evaluation records/proposals, Seed adoption workflow, migration `0005`, learning-loop acceptance mapping and limits.
+- [`docs/PHASE8_VALIDATION_PLAN.md`](docs/PHASE8_VALIDATION_PLAN.md) — Phase 8 real-world cognitive validation (v2): H1–H4, A/B/C plus B0/C2/D diagnostics, metric definitions, failure taxonomy, Harness²-inspired protocol, and P8.1–P8.5 steps.
+- [`docs/PHASE8_OPERATIONAL_READINESS.md`](docs/PHASE8_OPERATIONAL_READINESS.md) — P8.1 independent readiness check: documentation, config/governance, backup/restore, and Claude Code MCP/hooks/skill probe results and limitations.
+- [`docs/PHASE8_USAGE_GUIDE.md`](docs/PHASE8_USAGE_GUIDE.md) — minimal Phase 8 usage guide: isolated ALAYA home, Claude Code MCP/hooks/skill setup, backup/restore, and known limitations.
+- [`docs/design/seed_dynamics.md`](docs/design/seed_dynamics.md) — consolidated Seed Dynamics theory: ontology, formation, strength/scope, interaction, temporality, identity, epistemology, governance, and Phase 8 validation interface.

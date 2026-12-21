@@ -1,5 +1,7 @@
 # ALAYA Governance Implementation Audit
 
+> **Historical audit (pre-D29).** This document records the baseline audit performed before the governance model revision (D29). Statements below such as "no automatic path", "`require_seed_approval` must be `true`", or "candidate Seeds always require explicit human adoption" describe the pre-revision behavior and are superseded by the L0–L3 Runtime policy. The current model is documented in [`README.md`](../README.md), [`GOVERNANCE_REVISION_REPORT.md`](GOVERNANCE_REVISION_REPORT.md), and [`TECHNICAL_DECISIONS.md`](TECHNICAL_DECISIONS.md) D29. Original audit findings are retained for history.
+
 **Scope:** Baseline audit of `main` before implementing the governance model revision (Phase 1–7 complete).
 **Target principle:** Autonomous by Default, Governed by Policy, Human-Controlled at Boundaries.
 

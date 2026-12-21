@@ -10,6 +10,8 @@
 
 ---
 
+> **Governance revision note (D29, 2026-12-21):** This is the initial MVP specification. Where it describes mandatory human approval for every cognitive change, or says AI-generated proposals must not be applied automatically, the current L0–L3 Runtime policy supersedes it: ordinary L0–L2 changes may be applied in the proposal transaction on creation, while L3 (high-impact, security-sensitive, weak/unverified-provenance, or explicitly gated) changes require human authorization. See [`README.md`](../README.md), [`GOVERNANCE_REVISION_REPORT.md`](GOVERNANCE_REVISION_REPORT.md), and [`TECHNICAL_DECISIONS.md`](TECHNICAL_DECISIONS.md) D29.
+
 # 1. Project Overview
 
 ## 1.1 What is ALAYA?
@@ -561,7 +563,7 @@ Suggested statuses:
 - deprecated
 - retired
 
-A Seed candidate must not automatically become an active Seed.
+> **Superseded by D29:** This MVP baseline rule is superseded for low-risk L2 Seeds. Under the Runtime L0–L3 policy, a candidate with database-verified trusted provenance may be adopted automatically (`candidate -> validated -> active`) in the proposal transaction; high-impact, weak/unverified-provenance or `require_seed_approval: true` Seeds remain L3 and require human authorization and adoption. See [`GOVERNANCE_REVISION_REPORT.md`](GOVERNANCE_REVISION_REPORT.md) and [`TECHNICAL_DECISIONS.md`](TECHNICAL_DECISIONS.md) D29.
 
 The MVP should support:
 
