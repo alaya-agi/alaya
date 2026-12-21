@@ -308,6 +308,12 @@ README gains an **Agent Integrations (Phase 6)** section covering:
 
 - No automated installer writes agent config files; installation is documented
   snippets. `alaya hook` is the only new CLI surface.
+- Real-environment status is recorded in `docs/FINAL_ACCEPTANCE_REPORT.md`.
+  Claude Code 2.1.346 was verified against a local Windows build through MCP,
+  hooks, governed Seed adoption and Task B context activation. Codex
+  0.179.0-alpha.5.1 registration/discovery was verified, but isolated
+  `codex exec` could not authenticate, so no real Codex task execution,
+  lifecycle capture or learning-loop result is claimed.
 - Hook payload schemas are verified against provider documentation at implementation
   time; adapters tolerate unknown events/fields but provider schema changes may still
   require mapping updates. `transcript_path` transcripts are not parsed.

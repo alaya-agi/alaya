@@ -331,6 +331,45 @@ func TestCanonicalJSONEquivalentRepresentations(t *testing.T) {
 	}
 }
 
+func TestCanonicalJSONRejectsDuplicateKeys(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{"root", `{"a":1,"a":2}`},
+		{"root with distinct values", `{"a":1,"a":1}`},
+		{"nested object", `{"outer":{"a":1,"b":2,"a":3}}`},
+		{"object in array", `[{"a":1},{"a":2,"a":3}]`},
+		{"deeply nested object", `{"a":{"b":{"c":1,"c":2}}}`},
+		{"empty key", `{"":1,"":2}`},
+		{"unicode-escaped key", `{"a":1,"\u0061":2}`},
+		{"object in object in array", `{"events":[{"payload":{"a":1,"a":2}}]}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := event.CanonicalJSON(json.RawMessage(tc.raw))
+			if err == nil {
+				t.Fatalf("CanonicalJSON(%s) = %s, want error", tc.raw, got)
+			}
+			if !strings.Contains(err.Error(), "duplicate object key") {
+				t.Errorf("error = %q, want duplicate object key", err.Error())
+			}
+		})
+	}
+}
+
+func TestCanonicalJSONRejectsAmbiguousKeysDeterministically(t *testing.T) {
+	raw := json.RawMessage(`{"a":1,"a":2}`)
+	first, firstErr := event.CanonicalJSON(raw)
+	second, secondErr := event.CanonicalJSON(raw)
+	if firstErr == nil || secondErr == nil {
+		t.Fatalf("ambiguous JSON accepted: %q %q errors=%v %v", first, second, firstErr, secondErr)
+	}
+	if firstErr.Error() != secondErr.Error() {
+		t.Errorf("nondeterministic error: %q vs %q", firstErr.Error(), secondErr.Error())
+	}
+}
+
 func TestCanonicalJSONRejectsInvalidJSON(t *testing.T) {
 	invalid := []string{
 		`{`,
