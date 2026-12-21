@@ -1,6 +1,6 @@
 # Phase 1–7 Final Acceptance Report
 
-**Repository state:** `a95e97095b77941a5315ac7b542f2248b0347abc` plus the duplicate-key canonicalization fix.
+**Repository state:** merged `main` commit `409eff5dae375612a0c26e59a4e22e6030e27c7d`, containing the duplicate-key canonicalization fix.
 
 **Scope:** completion and verification only. No Phase 8, product-scope expansion, architecture redesign, persistence-layer replacement, integration-interface replacement, governance-model change, or new infrastructure was introduced.
 
@@ -47,7 +47,7 @@
 | Windows runtime | PASS | All local commands ran on Windows 11 x64 with Go 1.26.0; unit, integration, race and runtime verification passed. |
 | Linux runtime | NOT RUN | Linux binaries were built only. No Linux runtime execution was performed. |
 | macOS runtime | NOT RUN | macOS binaries were built only. No macOS runtime execution was performed. |
-| GitHub Actions | PASS | Latest run `50650299079` for commit `3a00088c7f4aff6f3c3ab30b67238e9b1ec12c66` succeeded on 2026-12-20. It does not include the local duplicate-key fix because that change has not been pushed. |
+| GitHub Actions | PASS | Run `50717043248` for merged `main` commit `409eff5dae375612a0c26e59a4e22e6030e27c7d` succeeded on 2026-12-21, including the duplicate-key fix. |
 
 ## Local Verification Evidence
 
@@ -58,13 +58,12 @@
 
 ## GitHub Actions Evidence
 
-- Commit SHA: `3a00088c7f4aff6f3c3ab30b67238e9b1ec12c66`.
-- Workflow run URL: https://github.com/alaya-agi/alaya/actions/runs/50650299079.
-- Run ID: `50650299079`.
+- Commit SHA: `409eff5dae375612a0c26e59a4e22e6030e27c7d`.
+- Workflow run URL: https://github.com/alaya-agi/alaya/actions/runs/50717043248.
+- Run ID: `50717043248`.
 - Job: `Format, vet, test, build` — success.
-- Started: 2026-12-20T16:27:44Z; completed: 2026-12-20T16:28:55Z.
+- Started: 2026-12-21T02:50:44Z; completed: 2026-12-21T02:52:04Z.
 - Steps: checkout, setup Go, format, vet, test, race, build and cross-compile all succeeded.
-- Limitation: this run predates the local duplicate-key fix and therefore is not evidence for that change.
 
 ## Claude Code Verification
 
@@ -154,4 +153,4 @@ Evaluation records intentionally retain `causal_status: not_established`.
 
 **READY WITH DOCUMENTED LIMITATIONS**
 
-The MVP’s Phase 1–7 behavior, Windows runtime, race safety, full test suite, SQLite persistence and real Claude Code learning loop are verified. Release remains limited because Linux/macOS runtime verification, post-fix CI, and real Codex agent-task verification are incomplete.
+The MVP’s Phase 1–7 behavior, Windows runtime, race safety, full test suite, post-merge CI, SQLite persistence and real Claude Code learning loop are verified. Release remains limited because Linux/macOS runtime verification and real Codex agent-task verification are incomplete.
