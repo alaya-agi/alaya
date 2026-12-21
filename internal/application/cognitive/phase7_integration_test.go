@@ -20,10 +20,41 @@ import (
 func approveProposalForP7(t *testing.T, env *testEnv, p governance.CognitiveProposal, actor, note string) cognitive.ReviewResult {
 	t.Helper()
 	res, err := env.svc.ApproveProposal(context.Background(), p.ID, cognitive.ReviewOptions{Actor: actor, Note: note})
+	if errors.Is(err, governance.ErrNotPending) {
+		stored, getErr := env.svc.GetProposal(context.Background(), p.ID)
+		if getErr != nil {
+			t.Fatalf("get automatically accepted %s proposal %s: %v", p.ProposalType, p.ID, getErr)
+		}
+		if stored.Status == governance.ProposalAccepted {
+			entityType, table := phase7EntityForProposal(stored.ProposalType)
+			return cognitive.ReviewResult{
+				Proposal:   *stored,
+				EntityType: entityType,
+				EntityID:   proposalEntityID(t, env, p.ID, table),
+			}
+		}
+	}
 	if err != nil {
 		t.Fatalf("approve %s proposal %s: %v", p.ProposalType, p.ID, err)
 	}
 	return res
+}
+
+func phase7EntityForProposal(typ governance.ProposalType) (governance.EntityType, string) {
+	switch typ {
+	case governance.ProposalExperience:
+		return governance.EntityExperience, "experience"
+	case governance.ProposalMemory:
+		return governance.EntityMemory, "memory"
+	case governance.ProposalKnowledge:
+		return governance.EntityKnowledge, "knowledge"
+	case governance.ProposalSeed:
+		return governance.EntitySeed, "seed"
+	case governance.ProposalEvaluation:
+		return governance.EntityEvaluation, "evaluation"
+	default:
+		return "", ""
+	}
 }
 
 func createProposalWithRefsForP7(t *testing.T, env *testEnv, typ governance.ProposalType, payload any, sourceTaskID string, evidenceRefs []string) governance.CognitiveProposal {
@@ -51,7 +82,9 @@ func seedLearningChainForP7(t *testing.T, env *testEnv, seeded seededTask) (stri
 	knPayload := knowledgePayload(memRes.EntityID)
 	knPayload["status"] = "supported"
 	knRes := approveProposalForP7(t, env, env.createProposal(governance.ProposalKnowledge, knPayload, ""), "alice", "knowledge reviewed")
-	seedRes := approveProposalForP7(t, env, env.createProposal(governance.ProposalSeed, seedPayload(expRes.EntityID, knRes.EntityID), ""), "alice", "candidate reviewed")
+	seedPayload := seedPayload(expRes.EntityID, knRes.EntityID)
+	seedPayload["applicability"] = "global parser tasks"
+	seedRes := approveProposalForP7(t, env, env.createProposal(governance.ProposalSeed, seedPayload, ""), "alice", "candidate reviewed")
 	return expRes.EntityID, memRes.EntityID, knRes.EntityID, seedRes.EntityID
 }
 
@@ -100,11 +133,11 @@ func TestPhase7EvaluationProposalApprovalAndQueries(t *testing.T) {
 		"evidence_refs":     []string{"event:" + seeded.eventIDs[0], "event:" + seeded.eventIDs[0], "experience:" + expRes.EntityID},
 		"metadata":          map[string]string{"area": "parser"},
 	}, seeded.taskID, []string{"proposal-review:alice"})
-	if evalProposal.Status != governance.ProposalPending {
-		t.Fatalf("evaluation proposal status = %q, want pending", evalProposal.Status)
+	if evalProposal.Status != governance.ProposalAccepted {
+		t.Fatalf("evaluation proposal status = %q, want accepted", evalProposal.Status)
 	}
-	if got := env.count("evaluations"); got != 0 {
-		t.Fatalf("evaluations after proposal creation = %d, want 0", got)
+	if got := env.count("evaluations"); got != 1 {
+		t.Fatalf("evaluations after proposal creation = %d, want 1", got)
 	}
 
 	review := approveProposalForP7(t, env, evalProposal, "alice", "evidence reviewed")
@@ -146,10 +179,10 @@ func TestPhase7EvaluationProposalApprovalAndQueries(t *testing.T) {
 	}
 	if len(detail.Transitions) != 1 || detail.Transitions[0].EntityType != governance.EntityEvaluation ||
 		detail.Transitions[0].FromStatus != "" || detail.Transitions[0].ToStatus != "created" ||
-		detail.Transitions[0].Actor != "alice" {
+		detail.Transitions[0].Actor != "runtime" {
 		t.Errorf("evaluation transitions = %+v", detail.Transitions)
 	}
-	if len(detail.AuditLogs) != 1 || detail.AuditLogs[0].Action != "evaluation.created" || detail.AuditLogs[0].Actor != "alice" {
+	if len(detail.AuditLogs) != 1 || detail.AuditLogs[0].Action != "evaluation.created" || detail.AuditLogs[0].Actor != "runtime" {
 		t.Errorf("evaluation audit logs = %+v", detail.AuditLogs)
 	}
 

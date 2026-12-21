@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -154,9 +155,27 @@ func (e *testEnv) approveProposal(typ governance.ProposalType, payload map[strin
 	}
 	res, err := e.cog.ApproveProposal(e.ctx, p.ID, cognitive.ReviewOptions{Actor: "test"})
 	if err != nil {
-		e.t.Fatalf("approve %s proposal: %v", typ, err)
+		if !errors.Is(err, governance.ErrNotPending) {
+			e.t.Fatalf("approve %s proposal: %v", typ, err)
+		}
+		return e.entityForProposal(p.ID)
 	}
 	return res.EntityID
+}
+
+func (e *testEnv) entityForProposal(proposalID string) string {
+	e.t.Helper()
+	var entityID string
+	err := e.db.QueryRowContext(e.ctx, `
+		SELECT entity_id
+		FROM cognitive_transitions
+		WHERE metadata LIKE ? AND from_status = '' AND to_status != 'pending'
+		ORDER BY created_at, id
+		LIMIT 1`, `%"proposal_id":"`+proposalID+`"%`).Scan(&entityID)
+	if err != nil {
+		e.t.Fatalf("find entity for proposal %s: %v", proposalID, err)
+	}
+	return entityID
 }
 
 // Tool output mirrors (MCP-facing JSON shapes).
@@ -240,9 +259,10 @@ type seededState struct {
 	seedCandidateID string
 }
 
-// seedCognitiveState builds a small governed cognitive state: an approved
-// Experience, three Memories (one archived), two Knowledge items and two Seeds
-// (one activated directly because the Seed adoption workflow is Phase 7).
+// seedCognitiveState builds a small governed cognitive state: an Experience,
+// three Memories (one archived), two Knowledge items and two Seeds (one
+// low-risk Seed automatically adopted by Runtime policy and one high-impact
+// candidate awaiting human adoption).
 func (e *testEnv) seedCognitiveState() seededState {
 	e.t.Helper()
 	base := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
@@ -322,9 +342,6 @@ func (e *testEnv) seedCognitiveState() seededState {
 		"confidence":            0.6,
 		"maturity":              0.4,
 	}, "")
-	if _, err := e.db.ExecContext(e.ctx, `UPDATE seeds SET status = 'active' WHERE id = ?`, s.seedActiveID); err != nil {
-		e.t.Fatalf("activate seed: %v", err)
-	}
 	s.seedCandidateID = e.approveProposal(governance.ProposalSeed, map[string]any{
 		"name":                  "Candidate database seed",
 		"description":           "Candidate parser seed",
@@ -630,14 +647,14 @@ func TestSubmitExperienceTool(t *testing.T) {
 		"lessons":       []any{"escape quotes"},
 		"evidence_refs": []any{eventID},
 	}, &proposal)
-	if proposal.ID == "" || proposal.ProposalType != "experience" || proposal.Status != "pending" || proposal.SourceTaskID != taskID {
+	if proposal.ID == "" || proposal.ProposalType != "experience" || proposal.Status != "accepted" || proposal.SourceTaskID != taskID {
 		t.Fatalf("experience proposal = %+v", proposal)
 	}
 	if len(proposal.EvidenceRefs) != 1 || proposal.EvidenceRefs[0] != eventID {
 		t.Errorf("proposal evidence_refs = %v, want [%s]", proposal.EvidenceRefs, eventID)
 	}
-	if got := env.count("experiences"); got != 0 {
-		t.Errorf("experiences rows = %d, want 0 (proposal is not adoption)", got)
+	if got := env.count("experiences"); got != 1 {
+		t.Errorf("experiences rows = %d, want 1 (L0 proposal applied by Runtime policy)", got)
 	}
 	if got := env.count("proposals"); got != 1 {
 		t.Errorf("proposals rows = %d, want 1", got)
@@ -665,6 +682,9 @@ func TestSubmitExperienceTool(t *testing.T) {
 	}
 	if metadata["submitted_via"] != "mcp" {
 		t.Errorf("proposal metadata = %v", metadata)
+	}
+	if metadata["governance_level"] != cognitive.GovernanceL0 || metadata["policy_version"] == "" {
+		t.Errorf("proposal governance metadata = %v", metadata)
 	}
 
 	// Explicit overrides are preserved.
@@ -704,6 +724,9 @@ func TestSubmitExperienceTool(t *testing.T) {
 	}
 	if got := env.count("proposals"); got != 2 {
 		t.Errorf("proposals rows after errors = %d, want 2", got)
+	}
+	if got := env.count("experiences"); got != 2 {
+		t.Errorf("experiences rows after errors = %d, want 2", got)
 	}
 }
 
@@ -797,8 +820,8 @@ func TestProposeLearningTool(t *testing.T) {
 	if got := env.count("cognitive_transitions"); got != 3 {
 		t.Errorf("transitions = %d, want 3", got)
 	}
-	if got := env.count("audit_logs"); got != 3 {
-		t.Errorf("audit_logs = %d, want 3", got)
+	if got := env.count("audit_logs"); got != 5 {
+		t.Errorf("audit_logs = %d, want 5 (3 created + 2 validation deferred)", got)
 	}
 	var metadataJSON string
 	if err := env.db.QueryRowContext(env.ctx, `SELECT metadata FROM proposals WHERE id = ?`, out.Proposals[0].ID).Scan(&metadataJSON); err != nil {
@@ -810,6 +833,9 @@ func TestProposeLearningTool(t *testing.T) {
 	}
 	if metadata["submitted_via"] != "mcp" || metadata["summary"] != "Parser quote lesson" {
 		t.Errorf("proposal metadata = %v", metadata)
+	}
+	if metadata["governance_level"] != cognitive.GovernanceL0 || metadata["decision_status"] != "deferred" {
+		t.Errorf("deferred proposal governance metadata = %v", metadata)
 	}
 	var actor string
 	if err := env.db.QueryRowContext(env.ctx, `SELECT actor FROM audit_logs WHERE entity_id = ? AND action = 'proposal.created'`, out.Proposals[0].ID).Scan(&actor); err != nil {
@@ -846,8 +872,8 @@ func TestProposeLearningTool(t *testing.T) {
 	if got := env.count("cognitive_transitions"); got != 3 {
 		t.Errorf("transitions after errors = %d, want 3", got)
 	}
-	if got := env.count("audit_logs"); got != 3 {
-		t.Errorf("audit_logs after errors = %d, want 3", got)
+	if got := env.count("audit_logs"); got != 5 {
+		t.Errorf("audit_logs after errors = %d, want 5", got)
 	}
 }
 
@@ -1085,38 +1111,33 @@ func TestProposeEvaluationTool(t *testing.T) {
 		"summary":   "evaluate parser outcome",
 		"proposals": []any{map[string]any{"type": "evaluation", "payload": validPayload}},
 	}, &out)
-	if out.TaskID != taskID || out.Count != 1 || out.Status != "pending" || len(out.Proposals) != 1 {
+	if out.TaskID != taskID || out.Count != 1 || out.Status != "accepted" || len(out.Proposals) != 1 {
 		t.Fatalf("propose_learning evaluation output = %+v", out)
 	}
 	p := out.Proposals[0]
-	if p.ProposalType != "evaluation" || p.Status != "pending" || p.SourceTaskID != taskID || p.ID == "" {
+	if p.ProposalType != "evaluation" || p.Status != "accepted" || p.SourceTaskID != taskID || p.ID == "" {
 		t.Fatalf("evaluation proposal = %+v", p)
 	}
-	// The MCP tool never creates the evaluation record itself.
-	if got := env.count("evaluations"); got != 0 {
-		t.Errorf("evaluations after propose_learning = %d, want 0", got)
+	// L0 Runtime policy applies the evaluation proposal in the creation
+	// transaction; the MCP tool itself never approves or adopts.
+	if got := env.count("evaluations"); got != 1 {
+		t.Errorf("evaluations after propose_learning = %d, want 1", got)
 	}
 	if got := env.count("proposals"); got != 2 {
-		t.Errorf("proposals = %d, want 2 (accepted experience + pending evaluation)", got)
+		t.Errorf("proposals = %d, want 2 (accepted experience + accepted evaluation)", got)
 	}
 
-	// Explicit human approval creates the evaluation record.
-	review, err := env.cog.ApproveProposal(env.ctx, p.ID, cognitive.ReviewOptions{Actor: "alice", Note: "reviewed"})
-	if err != nil {
-		t.Fatalf("approve evaluation proposal: %v", err)
+	evals, err := env.cog.ListEvaluations(env.ctx, cognitive.EvaluationFilter{TaskID: taskID})
+	if err != nil || len(evals) != 1 {
+		t.Fatalf("ListEvaluations = %+v, err = %v", evals, err)
 	}
-	if review.EntityType != governance.EntityEvaluation || review.EntityID == "" {
-		t.Fatalf("approval result = %+v", review)
-	}
-	if got := env.count("evaluations"); got != 1 {
-		t.Errorf("evaluations after approval = %d, want 1", got)
-	}
-	rec, err := env.cog.GetEvaluation(env.ctx, review.EntityID)
-	if err != nil {
-		t.Fatalf("GetEvaluation: %v", err)
-	}
+	rec := evals[0]
 	if rec.Kind != "experience" || rec.CausalStatus != "not_established" || rec.TaskID != taskID || rec.ExperienceID != expID {
 		t.Errorf("evaluation record = %+v", rec)
+	}
+	// A second human review of the already-accepted proposal is refused.
+	if _, err := env.cog.ApproveProposal(env.ctx, p.ID, cognitive.ReviewOptions{Actor: "alice"}); !errors.Is(err, governance.ErrNotPending) {
+		t.Errorf("second review error = %v, want ErrNotPending", err)
 	}
 
 	// Invalid evaluation payloads stay explicit errors and create nothing.

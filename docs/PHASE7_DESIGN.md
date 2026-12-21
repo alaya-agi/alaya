@@ -6,6 +6,19 @@
 §12 (CLI), §17.3 (End-to-End Test), §18 Phase 7, §19 (Explicit Architectural Constraints);
 `docs/IMPLEMENTATION_PLAN.md`; `docs/TECHNICAL_DECISIONS.md` D23–D26.
 
+**Governance revision note (D29, 2026-12-21):** The Phase 7 baseline below
+required proposal approval and explicit Seed adoption for every change. Under
+Runtime L0–L3 policy, Evaluation and ordinary proposals may be auto-applied on
+creation: Evaluation/Experience/Memory are L0, Knowledge is L1, local low-risk
+Seed is L2 (auto-adopted `candidate -> validated -> active` in the proposal
+transaction), and high-impact or `require_seed_approval: true` Seeds are L3
+(pending proposal approval, then human `seed adopt` for the candidate).
+`AdoptSeed` and proposal approval/rejection require a human actor; Runtime may
+retire/reject only L2 Seeds. The schema, migration `0005`, evaluation causal
+semantics, seven-tool MCP surface and CLI command shapes are unchanged. See
+[`GOVERNANCE_REVISION_REPORT.md`](GOVERNANCE_REVISION_REPORT.md) and
+`TECHNICAL_DECISIONS.md` D29.
+
 ## 1. Scope
 
 Delivered in Phase 7:
@@ -16,36 +29,38 @@ Delivered in Phase 7:
    references, whether a meaningful comparison exists, and a conservative non-causal
    conclusion.
 2. **Experience evaluation** — an `evaluation` proposal type applied through the existing
-   proposal/review workflow: LLM/MCP callers can only submit `pending` proposals, a human
-   approves or rejects in the CLI, and approval creates the evaluation record in one
-   transaction with transitions and audit records.
+   proposal/review workflow (extended by D29: Evaluation is L0 and normally auto-applied
+   at creation; pending/deferred proposals can still be approved or rejected by a human
+   in the CLI) with transitions and audit records.
 3. **Seed adoption workflow** — explicit governed Seed lifecycle commands on top of the
    existing `seed.Status` transitions: `candidate -> validated -> active` for adoption,
    `candidate -> deprecated` for rejection, and any non-retired state -> `retired` for
    withdrawal, each with transitions and audit records.
-4. **Memory / Knowledge / Seed proposal chain** — reuses the Phase 3/5 proposal workflow
-   unchanged; evaluation proposals are added to `alaya_propose_learning`, and an
-   evaluation record's ID can be recorded in a Seed proposal's free-form metadata while
-   provenance remains the existing Experience/Knowledge links. Nothing auto-adopts a Seed.
+4. **Memory / Knowledge / Seed proposal chain** — reuses the Phase 3/5 proposal workflow;
+   evaluation proposals are added to `alaya_propose_learning`, and an evaluation record's
+   ID can be recorded in a Seed proposal's free-form metadata while provenance remains
+   the existing Experience/Knowledge links. The Phase 7 baseline did not auto-adopt
+   Seeds; D29 adds Runtime L2 low-risk Seed adoption and L3 human boundaries.
 5. **Task A → Learning → Task B end-to-end acceptance test** over real SQLite using the
    application services and CLI commands.
 6. **Documentation** — this blueprint, README, `docs/IMPLEMENTATION_PLAN.md` and
    `docs/TECHNICAL_DECISIONS.md` D27.
 
-Explicitly **not** in Phase 7: beliefs, automatic proposal adoption, automatic Seed
-adoption or scoring updates, statistical/causal inference, controlled A/B experiments,
-evaluation update/supersede workflows, new MCP approval/adoption tools, HTTP transports,
-or a daemon. The MVP keeps the seven spec §11 tools.
+Explicitly **not** in Phase 7 (the first two were added later by D29): beliefs,
+automatic proposal adoption, automatic Seed adoption or scoring updates,
+statistical/causal inference, controlled A/B experiments, evaluation update/supersede
+workflows, new MCP approval/adoption tools, HTTP transports, or a daemon. The MVP
+keeps the seven spec §11 tools.
 
 ## 2. Architecture and dependency flow
 
 ```text
 CLI (alaya evaluation list/inspect, alaya seed adopt/reject/retire)
-MCP (alaya_propose_learning accepts type=evaluation; still pending only)
+MCP (alaya_propose_learning accepts type=evaluation; Runtime L0–L3 policy, no approval tool)
         │
         ▼
 internal/application/cognitive
-  Service.ApproveProposal / CreateProposal(s) / ListEvaluations / InspectEvaluation
+  Service.ApproveProposal / CreateProposal(s) / governancePolicy / ListEvaluations / InspectEvaluation
   Service.AdoptSeed / RejectSeed / RetireSeed
         │  declares Store / Tx ports
         ▼
@@ -130,15 +145,18 @@ rejected):
 }
 ```
 
-- Proposals are created `pending`; `CreateProposal` validates the payload and task
-  foreign key but never writes an evaluation row or any authoritative state.
-- `ApproveProposal` performs in one immediate transaction: pending check, payload
-  validation, reference checks (`task_id`, `experience_id`, `seed_id`,
+- `CreateProposal` validates the payload and task foreign key; `CreateProposals` then
+  classifies the proposal under Runtime policy. Evaluation is L0, so it is normally
+  inserted in the creation transaction with its transitions/audits. Missing or
+  mismatched provenance defers only that proposal (`pending`, audit
+  `proposal.validation_deferred`, metadata `decision_status=deferred`).
+- `ApproveProposal` (human-only) performs in one immediate transaction: pending check,
+  payload validation, reference checks (`task_id`, `experience_id`, `seed_id`,
   `seed_activation_id` ownership, `comparison_task_id`), `evaluations` insert, proposal
   transition `pending -> accepted`, evaluation transition `"" -> created`, proposal and
   evaluation audit records. Any missing/mismatched reference rolls back everything and
   leaves the proposal pending.
-- `RejectProposal` records the rejection and creates no evaluation.
+- `RejectProposal` (human-only) records the rejection and creates no evaluation.
 - Existing proposal/governance schema was extended for `proposal_type = 'evaluation'`
   and `entity_type = 'evaluation'`.
 
@@ -155,14 +173,19 @@ Existing Seed statuses are preserved (`candidate`, `validated`, `active`, `depre
 
 Rules enforced in every path:
 
-- A Seed proposal approval always creates a **candidate** Seed (existing Phase 3 rule);
-  a candidate is never active and is never projected by `BuildContext`.
-- Only explicit `AdoptSeed` (CLI or application service) can reach `active`. There is no
-  MCP adoption tool and no automatic adoption; `governance.require_seed_approval` remains
-  a reserved policy flag that cannot bypass this review. No caller (MCP tool,
-  LLM-generated proposal or CLI flag) can activate a candidate directly.
-- Adoption never changes `strength`, `confidence`, `maturity`, provenance or metadata;
-  it only changes `status` and `updated_at` and appends explicit transitions/audit.
+- A Seed proposal first creates a **candidate** Seed; a candidate is never active and is
+  never projected by `BuildContext`. Under D29, L2 low-risk Seed proposals are then
+  auto-adopted `candidate -> validated -> active` in the same transaction through the
+  Runtime authorization path; L3/high-impact Seeds remain candidates after human
+  proposal approval until explicitly adopted.
+- `AdoptSeed` (CLI/application) is human-only and can reach `active` for a candidate;
+  there is no MCP adoption tool. `governance.require_seed_approval` defaults to `false`
+  (risk-based L2/L3 policy) and when `true` forces every Seed to L3 human authorization.
+  No caller (MCP tool, LLM-generated proposal or CLI flag) can bypass the human check
+  for L3 or activate a candidate directly without an authorized path.
+- Adoption never changes the Seed row's `strength`, `confidence`, `maturity`, provenance
+  or metadata; it only changes `status` and `updated_at` and appends explicit
+  transitions/audit carrying governance metadata and proposal evidence.
 - Each update is guarded (`WHERE id = ? AND status = <expectedFrom>`) inside the same
   immediate transaction; a concurrent or repeated adoption sees the new status and fails
   with `seed.ErrInvalidTransition` (wrapped explicit message "only candidate seeds can be
@@ -170,6 +193,8 @@ Rules enforced in every path:
 - Explicit boundaries: adopting active/validated/deprecated/retired Seeds, rejecting a
   non-candidate, retiring a retired Seed, and unknown IDs all return explicit errors
   (`seed.ErrInvalidTransition` / `cognitive.ErrNotFound`) with the Seed unchanged.
+- Runtime policy may reject/retire L2 Seeds through the application service (there is
+  no scheduler); L3 rejection/retirement requires a human actor.
 - Retiring an active Seed withdraws it from later context projections; previously
   recorded activation and evaluation history is preserved.
 - `seed inspect` shows the complete transition and audit history.
@@ -233,9 +258,12 @@ the application services. Existing `proposal list/approve/reject` accept the
 
 - Tool count remains seven; no approval, rejection, adoption or raw DB tool is exposed.
 - `alaya_propose_learning` accepts proposal type `evaluation` in addition to `memory`,
-  `knowledge`, `seed`; each evaluation payload is validated and stored as a **pending**
-  proposal in the same atomic batch. Approval stays CLI-only.
-- `alaya_submit_experience`, search/list/get-context tools are unchanged.
+  `knowledge`, `seed`; Runtime policy may auto-apply L0–L2 entries in the same atomic
+  batch (including L0 Evaluation and L2 Seed adoption), while L3 or missing-provenance
+  entries stay pending. Aggregate `status` is `accepted`, `pending` or `mixed`.
+  Human approval of pending entries stays CLI/application-only.
+- `alaya_submit_experience` normally auto-applies an L0 Experience; search/list/
+  get-context tools are unchanged.
 
 ## 7. Task A → Learning → Task B acceptance mapping
 
@@ -246,9 +274,9 @@ application services for event ingestion/proposal submission).
 | Spec §17.3 / §18 expectation | Demonstrated by the test |
 |---|---|
 | Task A events recorded | Claude Code-style events ingested in `session-A`, task completed |
-| Experience proposal submitted and reviewed | pending experience proposal approved via CLI; Experience ID used as provenance |
-| Experience evaluation | pending evaluation proposal approved via CLI; `evaluation inspect` shows immutable record, `inconclusive`, `causal_status=not_established` |
-| Memory / Knowledge / Seed proposals | pending proposals approved via CLI; Memory/Knowledge active/supported; Seed created only as `candidate` |
+| Experience proposal submitted and reviewed | L0 Experience proposal auto-applied (CLI review helper handles accepted/pending); Experience ID used as provenance |
+| Experience evaluation | L0 evaluation proposal auto-applied; `evaluation inspect` shows immutable record, `inconclusive`, `causal_status=not_established` |
+| Memory / Knowledge / Seed proposals | Memory L0 and Knowledge L1 auto-applied; high-impact Seed proposal stays L3 pending and human approval creates `candidate` |
 | Seed adoption governed by human | candidate not active before adoption; baseline context has 0 Seeds and 0 activations; `seed adopt` records `candidate -> validated -> active`, audit `seed.adopted`; repeated adopt fails explicitly |
 | Task B in a new session | Task B events in `session-B`; `memory search`/`knowledge search` retrieve Task A history across sessions without creating activations |
 | Context based on history + activated Seed | baseline vs post-adoption `context build`: same Memories/Knowledge, Seed count 0 → 1, projected Seed text 0 → >0 runes; activation row recorded for Task B with activation ID |
@@ -256,7 +284,7 @@ application services for event ingestion/proposal submission).
 | New Experience and evaluation evidence | Task B experience approved; seed_contribution evaluation references Task A as comparison task and completion conclusion `consistent_with_comparison` with `causal_status=not_established` |
 | Activation independent from contribution | evaluation references activation ID; activation row byte-for-byte unchanged (DeepEqual), Seed scores/timestamps unchanged, activation count remains 1 |
 | Traceable state changes | proposal statuses, evaluation transitions/audit (`evaluation.created`), Seed transitions/audit, activation list, evaluation filters |
-| Governance enforced | candidate never projected/active; rejected/retired Seeds cannot be adopted; retirement removes Seed from future context while history stays; uninitialized/pending-schema guards fail explicitly |
+| Governance enforced | high-impact L3 Seed requires human approval + adoption; candidate never projected/active; rejected/retired Seeds cannot be adopted; retirement removes Seed from future context while history stays; uninitialized/pending-schema guards fail explicitly |
 | Comparison / measurable difference | `has_comparison=true`, `comparison_task_id=Task A`, explicit comparison text, and measured context difference before/after adoption |
 
 Additional test matrix:
@@ -272,8 +300,8 @@ Additional test matrix:
   reference rollback; Seed adoption/reject/retire/governance; activation/seed mismatch
   reference rollback; repeated/concurrent adoption; evaluation does not mutate Seed or
   activation; `seed_contribution` with comparison.
-- `internal/integration/mcp/server_test.go`: `TestProposeEvaluationTool` — pending
-  evaluation proposal through MCP, no record before approval, approval creates record,
+- `internal/integration/mcp/server_test.go`: `TestProposeEvaluationTool` — evaluation
+  proposal through MCP is auto-applied at L0, record created, repeated review refused,
   invalid payloads rejected with no side effects.
 - `internal/cli/phase7_test.go`: end-to-end acceptance test plus CLI text/JSON outputs,
   invalid filters, repeated/withdrawn/rejected boundaries, uninitialized and pending
@@ -287,12 +315,15 @@ Additional test matrix:
   `not_established`.
 - Evaluations are immutable evidence records; there is no update/supersede/retract
   evaluation workflow (append a new evaluation record instead).
-- Seed adoption/rejection/retirement is explicit and never automatic; the reserved
-  `governance.require_seed_approval` / `require_knowledge_review` config flags do not
-  bypass explicit review. There is no CLI command to create proposals (submission is
-  through MCP tools or `app.Runtime.Cognitive()`), consistent with earlier phases.
-- Evaluation proposals accepted through MCP have no idempotency key, like other
-  proposal-creating tools; retries create new pending proposals.
+- Under D29, low-risk L2 Seed adoption is automatic in the proposal transaction and
+  Runtime may retire/reject L2 Seeds via the application service (no scheduler);
+  L3/high-impact Seeds require human approval and human adoption, and
+  `governance.require_seed_approval: true` forces every Seed to L3. There is no CLI
+  command to create proposals (submission is through MCP tools or
+  `app.Runtime.Cognitive()`), consistent with earlier phases.
+- Evaluation proposals submitted through MCP have no idempotency key, like other
+  proposal-creating tools; retries create new proposals (auto-applied or pending
+  depending on policy).
 - `BuildContext` still appends a new activation row per call; evaluations reference
   individual activation IDs. Activation records are not deduplicated.
 - Seed scores are not recalculated from evaluations; any future score update would be a

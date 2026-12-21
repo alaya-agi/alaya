@@ -14,7 +14,7 @@ func newSeedAdoptCmd(e *env) *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "adopt <id>",
-		Short: "Adopt a candidate Seed (candidate -> validated -> active) and record the decision",
+		Short: "Explicitly adopt a candidate Seed as a human reviewer (candidate -> validated -> active)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return e.withCognitiveRuntime(cmd.Context(), func(svc *cognitive.Service) error {
@@ -32,7 +32,7 @@ func newSeedAdoptCmd(e *env) *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().StringVar(&actor, "actor", "cli", "reviewer identity recorded in transitions and audit logs")
+	cmd.Flags().StringVar(&actor, "actor", "cli", "human reviewer identity recorded in transitions and audit logs")
 	cmd.Flags().StringVar(&note, "note", "", "optional adoption note recorded in transitions and audit logs")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output JSON")
 	return cmd
@@ -61,7 +61,7 @@ func newSeedRejectCmd(e *env) *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().StringVar(&actor, "actor", "cli", "reviewer identity recorded in transitions and audit logs")
+	cmd.Flags().StringVar(&actor, "actor", "cli", "actor identity recorded in transitions and audit logs; L3 requires a human")
 	cmd.Flags().StringVar(&note, "note", "", "optional rejection note recorded in transitions and audit logs")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output JSON")
 	return cmd
@@ -72,7 +72,7 @@ func newSeedRetireCmd(e *env) *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "retire <id>",
-		Short: "Retire a Seed (withdraw it from activation; retired is terminal)",
+		Short: "Retire a Seed as a human or authorized Runtime L2 actor (retired is terminal)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return e.withCognitiveRuntime(cmd.Context(), func(svc *cognitive.Service) error {
@@ -90,7 +90,7 @@ func newSeedRetireCmd(e *env) *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().StringVar(&actor, "actor", "cli", "reviewer identity recorded in transitions and audit logs")
+	cmd.Flags().StringVar(&actor, "actor", "cli", "actor identity recorded in transitions and audit logs; L3 requires a human")
 	cmd.Flags().StringVar(&note, "note", "", "optional retirement note recorded in transitions and audit logs")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output JSON")
 	return cmd

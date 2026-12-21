@@ -48,11 +48,29 @@ func TestDefault(t *testing.T) {
 	if !cfg.Capture.Events || cfg.Capture.ToolDetails || cfg.Capture.RawPayloads || cfg.Capture.RetentionDays != 0 {
 		t.Errorf("Capture = %+v (raw_payloads must default to false)", cfg.Capture)
 	}
-	if !cfg.Governance.RequireSeedApproval || cfg.Governance.RequireKnowledgeReview {
+	if cfg.Governance.RequireSeedApproval || cfg.Governance.RequireKnowledgeReview {
 		t.Errorf("Governance = %+v", cfg.Governance)
 	}
 	if cfg.Logging.Level != "info" || cfg.Logging.Format != FormatText {
 		t.Errorf("Logging = %+v", cfg.Logging)
+	}
+}
+
+func TestGovernanceSeedApprovalValuesAccepted(t *testing.T) {
+	for _, want := range []bool{false, true} {
+		t.Run(fmt.Sprintf("require_seed_approval=%t", want), func(t *testing.T) {
+			home, configDir := t.TempDir(), t.TempDir()
+			homeFn, configFn := fakeDirs(home, configDir)
+			cfgPath := filepath.Join(home, ".alaya", "config.yaml")
+			writeTestConfig(t, cfgPath, fmt.Sprintf("version: 1\ngovernance:\n  require_seed_approval: %t\n", want))
+			loaded, err := Load(LoadOptions{LookupEnv: noEnv, GOOS: "linux", UserHomeDir: homeFn, UserConfigDir: configFn})
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if loaded.Config.Governance.RequireSeedApproval != want {
+				t.Errorf("RequireSeedApproval = %t, want %t", loaded.Config.Governance.RequireSeedApproval, want)
+			}
+		})
 	}
 }
 
@@ -323,7 +341,6 @@ func TestValidationErrors(t *testing.T) {
 		{"retention", "version: 1\ncapture:\n  retention_days: -1\n", "capture.retention_days"},
 		{"context items", "version: 1\nruntime:\n  max_context_items: -1\n", "runtime.max_context_items"},
 		{"context tokens", "version: 1\nruntime:\n  max_context_tokens: -1\n", "runtime.max_context_tokens"},
-		{"seed approval disabled", "version: 1\ngovernance:\n  require_seed_approval: false\n", "governance.require_seed_approval: must be true"},
 		{"unknown key", "version: 1\nbogus: 1\n", "bogus"},
 		{"malformed", "version: [1\n", "parse yaml"},
 		{"multiple documents", "version: 1\n---\nlogging:\n  level: debug\n", "multiple YAML documents"},

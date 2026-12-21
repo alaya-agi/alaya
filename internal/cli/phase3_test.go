@@ -38,6 +38,51 @@ func createProposalForCLITest(t *testing.T, sandbox, home string, typ governance
 	return p
 }
 
+// reviewProposalForCLITest approves a proposal through the CLI. Runtime policy
+// may already have accepted and applied a low-risk proposal at creation time,
+// in which case the stored accepted proposal and created entity are returned.
+func reviewProposalForCLITest(t *testing.T, sandbox, home, proposalID string) cognitive.ReviewResult {
+	t.Helper()
+	res := runCLI(t, sandbox, nil, nil, "--home", home, "proposal", "approve", proposalID, "--actor", "alice", "--note", "reviewed", "--json")
+	if res.err == nil {
+		return decodeJSON[cognitive.ReviewResult](t, "approve proposal", res.stdout)
+	}
+	if !strings.Contains(res.err.Error(), "not pending") {
+		t.Fatalf("approve proposal %s: %v\nstderr: %s", proposalID, res.err, res.stderr)
+	}
+	return storedProposalReviewForCLITest(t, sandbox, home, proposalID)
+}
+
+func storedProposalReviewForCLITest(t *testing.T, sandbox, home, proposalID string) cognitive.ReviewResult {
+	t.Helper()
+	ctx := context.Background()
+	loaded := testLoadConfig(t, sandbox, home)
+	rt := app.New(loaded, nil)
+	if err := rt.OpenDatabase(ctx, false); err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+	svc, err := rt.Cognitive()
+	if err != nil {
+		t.Fatalf("cognitive service: %v", err)
+	}
+	p, err := svc.GetProposal(ctx, proposalID)
+	if err != nil {
+		t.Fatalf("get proposal %s: %v", proposalID, err)
+	}
+	var entityID, entityType string
+	err = rt.DB().QueryRowContext(ctx, `
+		SELECT entity_id, entity_type
+		FROM cognitive_transitions
+		WHERE metadata LIKE ? AND from_status = '' AND to_status != 'pending'
+		ORDER BY created_at, id
+		LIMIT 1`, `%"proposal_id":"`+proposalID+`"%`).Scan(&entityID, &entityType)
+	if err != nil {
+		t.Fatalf("find entity for proposal %s: %v", proposalID, err)
+	}
+	return cognitive.ReviewResult{Proposal: *p, EntityType: governance.EntityType(entityType), EntityID: entityID}
+}
+
 func TestProposalReviewAndSeedInspectionCLI(t *testing.T) {
 	sandbox := t.TempDir()
 	home := filepath.Join(sandbox, "phase3")
@@ -60,7 +105,7 @@ func TestProposalReviewAndSeedInspectionCLI(t *testing.T) {
 		t.Errorf("empty seeds = %+v", seeds)
 	}
 
-	// Experience proposal -> approve.
+	// Experience proposal -> automatically accepted by Runtime policy.
 	pExp := createProposalForCLITest(t, sandbox, home, governance.ProposalExperience, map[string]any{
 		"summary":          "Fixed the failing parser test",
 		"situation":        "CI failed",
@@ -75,28 +120,24 @@ func TestProposalReviewAndSeedInspectionCLI(t *testing.T) {
 	if res.err != nil {
 		t.Fatalf("proposal list: %v", res.err)
 	}
-	for _, want := range []string{"ID", "TYPE", "STATUS", "SOURCE_TASK", pExp.ID, "experience", "pending", seeded.completedTaskID} {
+	for _, want := range []string{"ID", "TYPE", "STATUS", "SOURCE_TASK", pExp.ID, "experience", "accepted", seeded.completedTaskID} {
 		requireContains(t, "proposal list stdout", res.stdout, want)
 	}
 
-	res = runCLI(t, sandbox, nil, nil, "--home", home, "proposal", "list", "--status", "pending", "--type", "experience", "--json")
+	res = runCLI(t, sandbox, nil, nil, "--home", home, "proposal", "list", "--status", "accepted", "--type", "experience", "--json")
 	if res.err != nil {
 		t.Fatalf("proposal list filter: %v", res.err)
 	}
 	listed := decodeJSON[[]governance.CognitiveProposal](t, "proposal list json", res.stdout)
-	if len(listed) != 1 || listed[0].ID != pExp.ID || listed[0].Status != governance.ProposalPending {
+	if len(listed) != 1 || listed[0].ID != pExp.ID || listed[0].Status != governance.ProposalAccepted ||
+		listed[0].Metadata["governance_level"] != cognitive.GovernanceL0 {
 		t.Errorf("listed proposals = %+v", listed)
 	}
 
-	res = runCLI(t, sandbox, nil, nil, "--home", home, "proposal", "approve", pExp.ID, "--actor", "alice", "--note", "looks good", "--json")
-	if res.err != nil {
-		t.Fatalf("proposal approve: %v\nstderr: %s", res.err, res.stderr)
-	}
-	expReview := decodeJSON[cognitive.ReviewResult](t, "approve result", res.stdout)
+	expReview := reviewProposalForCLITest(t, sandbox, home, pExp.ID)
 	if expReview.Proposal.Status != governance.ProposalAccepted || expReview.EntityType != governance.EntityExperience || expReview.EntityID == "" {
 		t.Fatalf("approve result = %+v", expReview)
 	}
-	requireContains(t, "approve result json", res.stdout, `"status": "accepted"`)
 	expID := expReview.EntityID
 
 	// Memory proposal referencing the Experience -> approve.
@@ -107,11 +148,7 @@ func TestProposalReviewAndSeedInspectionCLI(t *testing.T) {
 		"source_event_ids":      []string{seeded.promptEventID},
 		"tags":                  []string{"parser"},
 	}, "")
-	res = runCLI(t, sandbox, nil, nil, "--home", home, "proposal", "approve", pMem.ID, "--actor", "alice", "--json")
-	if res.err != nil {
-		t.Fatalf("approve memory: %v", res.err)
-	}
-	memReview := decodeJSON[cognitive.ReviewResult](t, "approve memory result", res.stdout)
+	memReview := reviewProposalForCLITest(t, sandbox, home, pMem.ID)
 	if memReview.EntityType != governance.EntityMemory || memReview.EntityID == "" {
 		t.Fatalf("memory review = %+v", memReview)
 	}
@@ -125,22 +162,19 @@ func TestProposalReviewAndSeedInspectionCLI(t *testing.T) {
 		"source_memory_ids": []string{memID},
 		"confidence":        0.7,
 	}, "")
-	res = runCLI(t, sandbox, nil, nil, "--home", home, "proposal", "approve", pKn.ID, "--json")
-	if res.err != nil {
-		t.Fatalf("approve knowledge: %v", res.err)
-	}
-	knReview := decodeJSON[cognitive.ReviewResult](t, "approve knowledge result", res.stdout)
+	knReview := reviewProposalForCLITest(t, sandbox, home, pKn.ID)
 	if knReview.EntityType != governance.EntityKnowledge || knReview.EntityID == "" {
 		t.Fatalf("knowledge review = %+v", knReview)
 	}
 	knID := knReview.EntityID
 
-	// Seed proposal referencing Experience and Knowledge -> approve creates candidate.
+	// High-impact (L3) Seed proposal referencing Experience and Knowledge stays
+	// pending until a human approves it; approval creates a candidate only.
 	pSeed := createProposalForCLITest(t, sandbox, home, governance.ProposalSeed, map[string]any{
 		"name":                  "Verify edge cases first",
 		"description":           "Inspect boundary inputs before implementing.",
 		"disposition":           "Tend to test edge cases before coding.",
-		"applicability":         "Parser tasks",
+		"applicability":         "global parser tasks",
 		"expected_effect":       "Fewer defects",
 		"origin_type":           "experience",
 		"source_experience_ids": []string{expID},
@@ -149,10 +183,14 @@ func TestProposalReviewAndSeedInspectionCLI(t *testing.T) {
 		"confidence":            0.4,
 		"maturity":              0.2,
 	}, "")
+	if pSeed.Status != governance.ProposalPending || pSeed.Metadata["governance_level"] != cognitive.GovernanceL3 {
+		t.Fatalf("pending L3 seed proposal = %+v", pSeed)
+	}
 	res = runCLI(t, sandbox, nil, nil, "--home", home, "proposal", "approve", pSeed.ID, "--actor", "alice", "--note", "promote candidate", "--json")
 	if res.err != nil {
 		t.Fatalf("approve seed: %v", res.err)
 	}
+	requireContains(t, "approve result json", res.stdout, `"status": "accepted"`)
 	seedReview := decodeJSON[cognitive.ReviewResult](t, "approve seed result", res.stdout)
 	if seedReview.EntityType != governance.EntitySeed || seedReview.EntityID == "" || seedReview.Proposal.Status != governance.ProposalAccepted {
 		t.Fatalf("seed review = %+v", seedReview)

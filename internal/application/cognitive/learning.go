@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/alaya-agi/alaya/internal/domain/evaluation"
 	"github.com/alaya-agi/alaya/internal/domain/governance"
@@ -72,12 +73,15 @@ func (s *Service) InspectEvaluation(ctx context.Context, id string) (EvaluationD
 	return EvaluationDetail{Evaluation: *item, Transitions: transitions, AuditLogs: audits}, nil
 }
 
-// AdoptSeed explicitly adopts a candidate Seed: in one transaction the Seed
-// moves candidate -> validated -> active, and both transitions plus an audit
-// record are recorded. Only candidate Seeds can be adopted; repeated adoption
-// (already active), deprecated/retired Seeds and unknown Seeds return explicit
-// errors and leave the Seed unchanged. Adoption never modifies Seed scores and
-// is never automatic: the MCP interface has no adoption tool.
+// AdoptSeed adopts a candidate Seed under explicit human authorization: in
+// one transaction the Seed moves candidate -> validated -> active, and both
+// transitions plus an audit record are recorded. Automatic Runtime adoption
+// of authorized low-risk Seeds happens when a Seed proposal is applied; this
+// explicit entry point is reserved for human reviewers and still enforces the
+// high-impact policy for L3 Seeds. Only candidate Seeds can be adopted;
+// repeated adoption, deprecated/retired Seeds and unknown Seeds return
+// explicit errors and leave the Seed unchanged. Adoption never modifies Seed
+// scores and never records causal contribution.
 func (s *Service) AdoptSeed(ctx context.Context, id string, opts ReviewOptions) (SeedDetail, error) {
 	if err := ctx.Err(); err != nil {
 		return SeedDetail{}, err
@@ -97,36 +101,19 @@ func (s *Service) AdoptSeed(ctx context.Context, id string, opts ReviewOptions) 
 		if current.Status != seed.StatusCandidate {
 			return fmt.Errorf("adopt seed %q: %w: only candidate seeds can be adopted (current status %q)", id, seed.ErrInvalidTransition, current.Status)
 		}
-		from := current.Status
-		validated := *current
-		if err := validated.Transition(seed.StatusValidated, now); err != nil {
-			return fmt.Errorf("adopt seed %q: %w", id, err)
+		if !isHumanActor(actor) {
+			return fmt.Errorf("%w: seed governance changes require a human actor", ErrHumanAuthorizationRequired)
 		}
-		if err := tx.UpdateSeedStatus(ctx, validated, from); err != nil {
-			return err
-		}
-		active := validated
-		if err := active.Transition(seed.StatusActive, now); err != nil {
-			return fmt.Errorf("adopt seed %q: %w", id, err)
-		}
-		if err := tx.UpdateSeedStatus(ctx, active, seed.StatusValidated); err != nil {
-			return err
+		level, authorized, decisionReason := s.governance.seedAdoptionDecision(actor, *current)
+		if !authorized {
+			return fmt.Errorf("adopt seed %q: %w: %s", id, seed.ErrInvalidTransition, decisionReason)
 		}
 		reason := note
 		if reason == "" {
 			reason = "adopted candidate seed"
 		}
-		meta := map[string]string{"seed_name": current.Name, "origin_type": current.OriginType}
-		transitions := []governance.CognitiveTransition{
-			s.newTransition(governance.EntitySeed, id, string(from), string(seed.StatusValidated), reason, "seed.adopted", actor, now, meta),
-			s.newTransition(governance.EntitySeed, id, string(seed.StatusValidated), string(seed.StatusActive), reason, "seed.adopted", actor, now, meta),
-		}
-		for _, tr := range transitions {
-			if err := recordTransition(ctx, tx, tr); err != nil {
-				return err
-			}
-		}
-		return recordAudit(ctx, tx, s.newAudit(governance.EntitySeed, id, "seed.adopted", actor, note, now, meta))
+		evidence := seedProposalEvidenceRefs(ctx, tx, *current)
+		return s.adoptSeedInTransaction(ctx, tx, *current, level, decisionReason, actor, now, reason, evidence)
 	})
 	if err != nil {
 		return SeedDetail{}, err
@@ -135,10 +122,56 @@ func (s *Service) AdoptSeed(ctx context.Context, id string, opts ReviewOptions) 
 	return s.InspectSeed(ctx, id)
 }
 
-// RejectSeed rejects a candidate Seed after review by moving it candidate ->
-// deprecated in one transaction with its transition and audit record. Only
-// candidate Seeds can be rejected this way; other states return an explicit
-// transition error.
+func (s *Service) adoptSeedInTransaction(ctx context.Context, tx Tx, current seed.Seed, level, decisionReason, actor string, now time.Time, note string, evidence []string) error {
+	from := current.Status
+	validated := current
+	if err := validated.Transition(seed.StatusValidated, now); err != nil {
+		return fmt.Errorf("adopt seed %q: %w", current.ID, err)
+	}
+	if err := tx.UpdateSeedStatus(ctx, validated, from); err != nil {
+		return err
+	}
+	active := validated
+	if err := active.Transition(seed.StatusActive, now); err != nil {
+		return fmt.Errorf("adopt seed %q: %w", current.ID, err)
+	}
+	if err := tx.UpdateSeedStatus(ctx, active, seed.StatusValidated); err != nil {
+		return err
+	}
+	reason := note
+	if reason == "" {
+		reason = "adopted candidate seed"
+	}
+	meta := map[string]string{
+		"seed_name":   current.Name,
+		"origin_type": current.OriginType,
+	}
+	if proposalID := current.Metadata["proposal_id"]; proposalID != "" {
+		meta["proposal_id"] = proposalID
+	}
+	if note != "" {
+		meta["decision_note"] = note
+	}
+	governanceDecisionMetadata(meta, level, decisionReason, evidence)
+	meta["decision_status"] = "adopted"
+	transitions := []governance.CognitiveTransition{
+		s.newTransition(governance.EntitySeed, current.ID, string(from), string(seed.StatusValidated), reason, "seed.adopted", actor, now, meta),
+		s.newTransition(governance.EntitySeed, current.ID, string(seed.StatusValidated), string(seed.StatusActive), reason, "seed.adopted", actor, now, meta),
+	}
+	for _, tr := range transitions {
+		if err := recordTransition(ctx, tx, tr); err != nil {
+			return err
+		}
+	}
+	return recordAudit(ctx, tx, s.newAudit(governance.EntitySeed, current.ID, "seed.adopted", actor, note, now, meta))
+}
+
+// RejectSeed withdraws a candidate Seed by moving it candidate -> deprecated
+// in one transaction with its transition and audit record. Human actors may
+// always reject; the trusted Runtime actor may reject low-risk L2 candidates,
+// while L3 candidates require explicit human authorization. Only candidate
+// Seeds can be rejected this way; other states return an explicit transition
+// error.
 func (s *Service) RejectSeed(ctx context.Context, id string, opts ReviewOptions) (SeedDetail, error) {
 	return s.transitionSeed(ctx, id, opts, seedAction{
 		action:      "seed.rejected",
@@ -152,6 +185,8 @@ func (s *Service) RejectSeed(ctx context.Context, id string, opts ReviewOptions)
 
 // RetireSeed withdraws a Seed by moving any non-retired Seed to the terminal
 // retired status in one transaction with its transition and audit record.
+// Human actors may always retire; the trusted Runtime actor may retire
+// low-risk L2 Seeds, while L3 Seeds require explicit human authorization.
 func (s *Service) RetireSeed(ctx context.Context, id string, opts ReviewOptions) (SeedDetail, error) {
 	return s.transitionSeed(ctx, id, opts, seedAction{
 		action:      "seed.retired",
@@ -194,6 +229,10 @@ func (s *Service) transitionSeed(ctx context.Context, id string, opts ReviewOpti
 		if err := next.Transition(act.target, now); err != nil {
 			return fmt.Errorf("%s seed %q: %w", act.action, id, err)
 		}
+		level, authorized, decisionReason := s.governance.seedTransitionDecision(actor, *current)
+		if !authorized {
+			return fmt.Errorf("%w: %s", ErrHumanAuthorizationRequired, decisionReason)
+		}
 		if err := tx.UpdateSeedStatus(ctx, next, from); err != nil {
 			return err
 		}
@@ -201,7 +240,22 @@ func (s *Service) transitionSeed(ctx context.Context, id string, opts ReviewOpti
 		if reason == "" {
 			reason = act.defaultNote
 		}
-		meta := map[string]string{"seed_name": current.Name, "origin_type": current.OriginType}
+		meta := map[string]string{
+			"seed_name":   current.Name,
+			"origin_type": current.OriginType,
+		}
+		switch {
+		case isHumanActor(actor):
+			meta["actor_role"] = "human"
+		case isRuntimeActor(actor):
+			meta["actor_role"] = "runtime"
+		}
+		if note != "" {
+			meta["decision_note"] = note
+		}
+		evidence := seedProposalEvidenceRefs(ctx, tx, *current)
+		governanceDecisionMetadata(meta, level, decisionReason, evidence)
+		meta["decision_status"] = string(act.target)
 		tr := s.newTransition(governance.EntitySeed, id, string(from), string(act.target), reason, act.trigger, actor, now, meta)
 		if err := recordTransition(ctx, tx, tr); err != nil {
 			return err
@@ -213,4 +267,19 @@ func (s *Service) transitionSeed(ctx context.Context, id string, opts ReviewOpti
 	}
 	s.logger.Info("seed status changed", "seed_id", id, "action", act.action, "target", string(act.target), "actor", actor)
 	return s.InspectSeed(ctx, id)
+}
+
+// seedProposalEvidenceRefs recovers the evidence references recorded on the
+// proposal that created a Seed, when the Seed still points at it. This keeps
+// adoption and withdrawal audit records traceable to the same evidence.
+func seedProposalEvidenceRefs(ctx context.Context, tx Tx, current seed.Seed) []string {
+	proposalID := strings.TrimSpace(current.Metadata["proposal_id"])
+	if proposalID == "" {
+		return nil
+	}
+	p, err := tx.GetProposal(ctx, proposalID)
+	if err != nil || p == nil {
+		return nil
+	}
+	return append([]string(nil), p.EvidenceRefs...)
 }

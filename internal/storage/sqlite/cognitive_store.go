@@ -139,7 +139,7 @@ func (s *CognitiveStore) querySeeds(ctx context.Context, query string, args ...a
 		return nil, fmt.Errorf("list seeds: %w", err)
 	}
 	for i := range out {
-		if err := s.loadSeedProvenance(ctx, s.db, &out[i]); err != nil {
+		if err := loadSeedProvenance(ctx, s.db, &out[i]); err != nil {
 			return nil, err
 		}
 	}
@@ -151,7 +151,7 @@ func (s *CognitiveStore) GetSeed(ctx context.Context, id string) (*seed.Seed, er
 	if err != nil {
 		return nil, err
 	}
-	if err := s.loadSeedProvenance(ctx, s.db, &item); err != nil {
+	if err := loadSeedProvenance(ctx, s.db, &item); err != nil {
 		return nil, err
 	}
 	return &item, nil
@@ -505,6 +505,9 @@ func (t *cognitiveTx) GetSeed(ctx context.Context, id string) (*seed.Seed, error
 	if err != nil {
 		return nil, err
 	}
+	if err := loadSeedProvenance(ctx, t.tx, &item); err != nil {
+		return nil, err
+	}
 	return &item, nil
 }
 
@@ -848,7 +851,7 @@ func loadKnowledgeProvenance(ctx context.Context, q cognitiveQueryer, item *know
 	return nil
 }
 
-func (s *CognitiveStore) loadSeedProvenance(ctx context.Context, q cognitiveQueryer, item *seed.Seed) error {
+func loadSeedProvenance(ctx context.Context, q cognitiveQueryer, item *seed.Seed) error {
 	exps, err := queryStringColumn(ctx, q, `SELECT experience_id FROM seed_source_experiences WHERE seed_id = ? ORDER BY position ASC`, item.ID)
 	if err != nil {
 		return fmt.Errorf("load seed %q experiences: %w", item.ID, err)

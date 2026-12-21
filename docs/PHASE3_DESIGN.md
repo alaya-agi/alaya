@@ -3,6 +3,18 @@
 **Status:** design blueprint for Phase 3 implementation (2026-12-20)
 **Source of truth:** [mvp-design.md](mvp-design.md) §6.5–6.11, §9.1–9.2, §10, §12, §14, §17; [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) Phase 3.
 
+**Governance revision note (D29, 2026-12-21):** The Phase 3 baseline below
+required human approval for every proposal. The proposal/transition/audit model
+and existing CLI command shapes remain, but current behavior adds Runtime
+L0–L3 policy in `Service.CreateProposals`: L0–L2 proposals can be auto-applied
+in the creation transaction (Knowledge through Runtime validation, low-risk
+Seeds through supervised adoption), while L3, high-impact and missing-provenance
+proposals remain `pending` for human `proposal approve/reject`. Reserved
+governance metadata is stamped only by Runtime, and `ApproveProposal` /
+`RejectProposal` require a human actor. See
+[`GOVERNANCE_REVISION_REPORT.md`](GOVERNANCE_REVISION_REPORT.md) and
+`TECHNICAL_DECISIONS.md` D29.
+
 ## 1. Scope
 
 Phase 3 adds the authoritative cognitive state layer and the review workflow that
@@ -135,11 +147,14 @@ Payloads are strict JSON objects (unknown fields rejected, no trailing data).
 
 - `CreateProposal(ctx, input)`: validates type/payload semantics and, when an
   explicit `source_task_id` is supplied, that the task exists (missing →
-  `ErrNotFound`; other referenced IDs are checked at approval time); persists
-  a pending proposal plus `proposal: "" → pending` transition and
-  `proposal.created` audit record.
-  It never writes Experience/Memory/Knowledge/Seed rows (proposal ≠ adoption).
-- `ApproveProposal(ctx, id, ReviewOptions{Actor, Note})`: in one transaction:
+  `ErrNotFound`); persists the proposal plus `proposal: "" → pending`
+  transition and `proposal.created` audit record. `CreateProposals` then
+  classifies it under trusted Runtime policy (D29): L0–L2 proposals are
+  applied in the same transaction, while L3 stays pending for human review;
+  missing provenance references defer only that proposal
+  (`decision_status=deferred`). Invalid payloads still roll back the batch.
+- `ApproveProposal(ctx, id, ReviewOptions{Actor, Note})` (human-only): in one
+  transaction:
   1. load proposal, require `pending`;
   2. parse/validate the payload and build the entity with a new UUID,
      timestamps, and initial state (`experience` created, `memory` active by
@@ -151,7 +166,7 @@ Payloads are strict JSON objects (unknown fields rejected, no trailing data).
   5. mark proposal `accepted` with `reviewed_at`;
   6. record `proposal: pending → accepted` and entity `"" → initial` transitions
      and `proposal.accepted` + `<entity>.created` audit logs.
-- `RejectProposal(ctx, id, opts)`: requires pending; marks `rejected`, records
+- `RejectProposal(ctx, id, opts)` (human-only): requires pending; marks `rejected`, records
   `proposal: pending → rejected` transition and `proposal.rejected` audit.
 - Queries: `ListProposals(filter status/type/limit)`, `GetProposal`,
   `GetExperience`, `GetMemory`, `GetKnowledge`, `ListSeeds(filter status/origin/limit)`,
@@ -197,8 +212,8 @@ Tables: `experiences`, `experience_source_events`, `memories`,
 ## 5. CLI
 
 - `alaya proposal list [--status pending|accepted|rejected|superseded] [--type ...] [--limit N] [--json]`
-- `alaya proposal approve <id> [--actor NAME] [--note TEXT] [--json]`
-- `alaya proposal reject <id> [--actor NAME] [--note TEXT] [--json]`
+- `alaya proposal approve <id> [--actor NAME] [--note TEXT] [--json]` (pending L3/deferred human review)
+- `alaya proposal reject <id> [--actor NAME] [--note TEXT] [--json]` (pending L3/deferred human review)
 - `alaya seed list [--status ...] [--origin ...] [--limit N] [--json]`
 - `alaya seed inspect <id> [--json]`
 

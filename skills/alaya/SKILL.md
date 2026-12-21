@@ -40,12 +40,16 @@ to treat what they return.
    task/context, observable behavior, outcome, evidence refs, and whether a meaningful
    comparison exists. Never claim causal contribution: a Seed activation or a later
    success does not prove the Seed caused the outcome.
-7. A proposal is **pending**, never adopted cognitive state. Do not tell the user or
-   yourself that a memory, knowledge item or Seed is accepted — a human reviews and
-   approves or rejects proposals in the CLI (`alaya proposal approve/reject`).
-   Seed proposals only create candidate Seeds; candidate Seeds are never active until a
-   human explicitly adopts them (`alaya seed adopt`), or rejects/retires them. Do not
-   treat a candidate Seed as active; check `alaya_list_seeds` status.
+7. Proposals are governed by Runtime policy and are not always **pending**. Ordinary
+   Experiences, Memories, Knowledge and local low-risk Seeds (L0–L2) may be applied
+   automatically in the same transaction; high-impact, security-sensitive or
+   human-governed changes (L3) and proposals with missing provenance stay pending for a
+   human to approve or reject in the CLI (`alaya proposal approve/reject`). Check the
+   returned status and `alaya_list_seeds` before assuming a Memory, Knowledge item or
+   Seed is active. Seed proposals first create a candidate; low-risk L2 candidates are
+   then adopted automatically (`candidate -> validated -> active`), while L3 candidates
+   require explicit human adoption (`alaya seed adopt`). Never claim that a Seed
+   activation or adoption proves causal contribution.
 8. Distinguish observed facts from assumptions and inferences. State confidence
    honestly; do not present an inferred conclusion as an authoritative result.
 9. Do not submit secrets or unnecessary sensitive information (credentials, tokens,
@@ -58,8 +62,8 @@ to treat what they return.
 - `alaya_search_memory` / `alaya_search_knowledge` — targeted retrieval with provenance.
 - `alaya_list_seeds` — browse Seeds and candidates.
 - `alaya_submit_event` — submit a lifecycle event when an event type is needed beyond hooks.
-- `alaya_submit_experience` — submit a pending Experience proposal (`task_id`, `summary` required).
-- `alaya_propose_learning` — submit pending Memory, Knowledge, Seed or Evaluation proposals (`task_id`, `proposals` required).
+- `alaya_submit_experience` — submit an Experience proposal; Runtime policy may apply L0 automatically (`task_id`, `summary` required).
+- `alaya_propose_learning` — submit Memory, Knowledge, Seed or Evaluation proposals; Runtime policy may auto-apply L0–L2 while L3 or deferred proposals stay pending (`task_id`, `proposals` required).
 
 The same tools are also available without this Skill; the Skill only provides workflow
 guidance.

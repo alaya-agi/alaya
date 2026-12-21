@@ -1,13 +1,11 @@
 package cli
 
 import (
-	"context"
 	"math"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/alaya-agi/alaya/internal/app"
 	"github.com/alaya-agi/alaya/internal/application/cognitive"
 	"github.com/alaya-agi/alaya/internal/domain/activation"
 	"github.com/alaya-agi/alaya/internal/domain/cogcontext"
@@ -15,7 +13,6 @@ import (
 )
 
 func TestRetrievalContextAndActivationCLI(t *testing.T) {
-	ctx := context.Background()
 	sandbox := t.TempDir()
 	home := filepath.Join(sandbox, "phase4")
 	if res := runCLI(t, sandbox, nil, nil, "--home", home, "init"); res.err != nil {
@@ -25,11 +22,7 @@ func TestRetrievalContextAndActivationCLI(t *testing.T) {
 
 	approve := func(p governance.CognitiveProposal) cognitive.ReviewResult {
 		t.Helper()
-		res := runCLI(t, sandbox, nil, nil, "--home", home, "proposal", "approve", p.ID, "--actor", "alice", "--json")
-		if res.err != nil {
-			t.Fatalf("approve %s proposal: %v\nstderr: %s", p.ProposalType, res.err, res.stderr)
-		}
-		return decodeJSON[cognitive.ReviewResult](t, "approve "+string(p.ProposalType), res.stdout)
+		return reviewProposalForCLITest(t, sandbox, home, p.ID)
 	}
 
 	// Empty search and context states.
@@ -131,20 +124,9 @@ func TestRetrievalContextAndActivationCLI(t *testing.T) {
 	}, ""))
 	seedID := seedReview.EntityID
 
-	// A Seed proposal only creates a candidate; simulate explicit adoption to
-	// active so the runtime may consider it for contextual activation.
-	loaded := testLoadConfig(t, sandbox, home)
-	rt := app.New(loaded, nil)
-	if err := rt.OpenDatabase(ctx, false); err != nil {
-		t.Fatalf("open database: %v", err)
-	}
-	if _, err := rt.DB().ExecContext(ctx, `UPDATE seeds SET status = 'active' WHERE id = ?`, seedID); err != nil {
-		_ = rt.Close()
-		t.Fatalf("activate seed: %v", err)
-	}
-	if err := rt.Close(); err != nil {
-		t.Fatalf("close runtime: %v", err)
-	}
+	// The local low-risk Seed satisfies L2 policy (two provenance sources,
+	// sufficient confidence and maturity), so Runtime policy adopts it in the
+	// same transaction that creates the proposal.
 
 	// Memory search: text, tag, metadata, Chinese, provenance.
 	res = runCLI(t, sandbox, nil, nil, "--home", home, "memory", "search", "--query", "parser", "--json")
@@ -373,11 +355,7 @@ func TestContextBuildAppliesRuntimeAndGovernanceConfig(t *testing.T) {
 	seeded := seedLifecycleEvents(t, sandbox, home)
 	approve := func(p governance.CognitiveProposal) cognitive.ReviewResult {
 		t.Helper()
-		res := runCLI(t, sandbox, nil, nil, "--home", home, "proposal", "approve", p.ID, "--actor", "alice", "--json")
-		if res.err != nil {
-			t.Fatalf("approve %s proposal: %v\nstderr: %s", p.ProposalType, res.err, res.stderr)
-		}
-		return decodeJSON[cognitive.ReviewResult](t, "approve "+string(p.ProposalType), res.stdout)
+		return reviewProposalForCLITest(t, sandbox, home, p.ID)
 	}
 	expID := approve(createProposalForCLITest(t, sandbox, home, governance.ProposalExperience, map[string]any{
 		"summary":          "Fixed parser bug",
@@ -396,7 +374,7 @@ func TestContextBuildAppliesRuntimeAndGovernanceConfig(t *testing.T) {
 		"claim":             "parser supported claim",
 		"evidence_refs":     []string{"event:" + seeded.promptEventID},
 		"source_memory_ids": []string{memID},
-		"confidence":        0.6,
+		"confidence":        0.7,
 		"status":            "supported",
 	}, ""))
 	validatedID := approve(createProposalForCLITest(t, sandbox, home, governance.ProposalKnowledge, map[string]any{
@@ -471,11 +449,16 @@ func TestContextBuildAppliesRuntimeAndGovernanceConfig(t *testing.T) {
 		t.Errorf("explicit budget override projection = memories %d, knowledge %d", len(proj.Memories), len(proj.Knowledge))
 	}
 
-	// A config rejecting automatic adoption is refused at load time.
+	// Governance config accepts both explicit Seed approval and the default
+	// autonomous policy.
+	rewriteHookConfig(t, home, "require_seed_approval: false", "require_seed_approval: true")
+	res = runCLI(t, sandbox, nil, nil, "--home", home, "status")
+	if res.err != nil {
+		t.Fatalf("config with require_seed_approval=true should be accepted: %v", res.err)
+	}
 	rewriteHookConfig(t, home, "require_seed_approval: true", "require_seed_approval: false")
 	res = runCLI(t, sandbox, nil, nil, "--home", home, "status")
-	if res.err == nil {
-		t.Fatal("config with require_seed_approval=false should be rejected")
+	if res.err != nil {
+		t.Fatalf("config with require_seed_approval=false should be accepted: %v", res.err)
 	}
-	requireContains(t, "seed approval config error", res.err.Error(), "governance.require_seed_approval")
 }

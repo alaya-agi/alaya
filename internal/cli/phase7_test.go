@@ -32,11 +32,7 @@ func TestPhase7TaskAToTaskBLearningLoopEndToEnd(t *testing.T) {
 	}
 	approveCLI := func(p governance.CognitiveProposal) cognitive.ReviewResult {
 		t.Helper()
-		res := runCLI(t, sandbox, nil, nil, "--home", home, "proposal", "approve", p.ID, "--actor", "alice", "--note", "reviewed", "--json")
-		if res.err != nil {
-			t.Fatalf("approve %s proposal %s: %v\nstderr: %s", p.ProposalType, p.ID, res.err, res.stderr)
-		}
-		return decodeJSON[cognitive.ReviewResult](t, "approve "+string(p.ProposalType), res.stdout)
+		return reviewProposalForCLITest(t, sandbox, home, p.ID)
 	}
 
 	// --- Task A in session-A -------------------------------------------------
@@ -130,7 +126,7 @@ func TestPhase7TaskAToTaskBLearningLoopEndToEnd(t *testing.T) {
 		"name":                  "Verify parser escaping edge cases first",
 		"description":           "Inspect escaped quotes and JSON edge cases before editing parser code.",
 		"disposition":           "Tend to check escaping edge cases before parser changes.",
-		"applicability":         "JSON parser escaped quotes tasks",
+		"applicability":         "global JSON parser escaped quotes tasks",
 		"expected_effect":       "Fewer parser regressions",
 		"origin_type":           "experience",
 		"source_experience_ids": []string{expAID},
@@ -270,20 +266,18 @@ func TestPhase7TaskAToTaskBLearningLoopEndToEnd(t *testing.T) {
 	}
 
 	// --- Task B records a new Experience and contribution evaluation --------
-	expB := decodeJSON[cognitive.ReviewResult](t, "approve task B experience",
-		mustCLI(t, sandbox, home, "proposal", "approve",
-			createProposalForCLITest(t, sandbox, home, governance.ProposalExperience, map[string]any{
-				"task_id":          taskBID,
-				"summary":          "Fixed parser regression using retrieved context",
-				"situation":        "New session with the same JSON parser escaping failure",
-				"actions":          []string{"retrieved Task A history", "checked escaped quotes first", "patched parser"},
-				"outcome":          "Regression fixed and parser tests pass",
-				"lessons":          []string{"check escaped quotes before editing"},
-				"evidence_refs":    []string{"event:" + eventBID, "activation:" + activationID},
-				"source_event_ids": []string{eventBID},
-				"confidence":       0.8,
-			}, taskBID).ID,
-			"--actor", "alice", "--json").stdout)
+	expB := reviewProposalForCLITest(t, sandbox, home,
+		createProposalForCLITest(t, sandbox, home, governance.ProposalExperience, map[string]any{
+			"task_id":          taskBID,
+			"summary":          "Fixed parser regression using retrieved context",
+			"situation":        "New session with the same JSON parser escaping failure",
+			"actions":          []string{"retrieved Task A history", "checked escaped quotes first", "patched parser"},
+			"outcome":          "Regression fixed and parser tests pass",
+			"lessons":          []string{"check escaped quotes before editing"},
+			"evidence_refs":    []string{"event:" + eventBID, "activation:" + activationID},
+			"source_event_ids": []string{eventBID},
+			"confidence":       0.8,
+		}, taskBID).ID)
 	expBID := expB.EntityID
 
 	evalB := approveCLI(createProposalForCLITest(t, sandbox, home, governance.ProposalEvaluation, map[string]any{
@@ -429,16 +423,14 @@ func TestPhase7SeedReviewEvaluationCLIAndGuards(t *testing.T) {
 	}
 
 	// Build an Experience so Seed proposals have provenance.
-	expRes := decodeJSON[cognitive.ReviewResult](t, "approve experience",
-		mustCLI(t, sandbox, home, "proposal", "approve",
-			createProposalForCLITest(t, sandbox, home, governance.ProposalExperience, map[string]any{
-				"task_id":          seeded.completedTaskID,
-				"summary":          "Reviewed parser outcome",
-				"outcome":          "tests pass",
-				"source_event_ids": []string{seeded.promptEventID},
-				"confidence":       0.8,
-			}, seeded.completedTaskID).ID,
-			"--actor", "alice", "--json").stdout)
+	expRes := reviewProposalForCLITest(t, sandbox, home,
+		createProposalForCLITest(t, sandbox, home, governance.ProposalExperience, map[string]any{
+			"task_id":          seeded.completedTaskID,
+			"summary":          "Reviewed parser outcome",
+			"outcome":          "tests pass",
+			"source_event_ids": []string{seeded.promptEventID},
+			"confidence":       0.8,
+		}, seeded.completedTaskID).ID)
 	expID := expRes.EntityID
 
 	// Candidate Seed -> CLI reject -> deprecated, explicit boundaries.

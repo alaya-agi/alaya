@@ -109,6 +109,7 @@ func (r *Runtime) Cognitive() (*cognitive.Service, error) {
 		MaxContextItems:        cfg.Runtime.MaxContextItems,
 		DefaultMaxChars:        cfg.Runtime.MaxContextTokens,
 		RequireKnowledgeReview: cfg.Governance.RequireKnowledgeReview,
+		RequireSeedApproval:    cfg.Governance.RequireSeedApproval,
 	}), nil
 }
 

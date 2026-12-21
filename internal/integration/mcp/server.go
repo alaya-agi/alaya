@@ -2,9 +2,9 @@
 // Protocol server. Handlers are thin adapters: they validate and translate
 // inputs, call the shared application services and shape structured outputs.
 //
-// The package never touches SQLite directly and never approves or adopts
-// proposals; all writes go through the application services and their
-// transactions.
+// The package never touches SQLite directly and exposes no human review,
+// approval or Seed adoption tool. All writes go through the shared application
+// services, which apply Runtime governance policy and transactions.
 package mcp
 
 import (
@@ -69,7 +69,9 @@ func NewServer(deps Deps) (*sdk.Server, error) {
 		Instructions: "ALAYA is a local cognitive layer for AI agents. " +
 			"Submit lifecycle events with alaya_submit_event, retrieve task context with alaya_get_context, " +
 			"search memories, knowledge and Seeds with the search tools, and submit experiences or learning " +
-			"proposals as pending proposals. Proposals never change authoritative state until explicitly reviewed.",
+			"proposals. Runtime governance policy may apply ordinary L0-L2 proposals in the same transaction; " +
+			"L3 or deferred proposals remain pending for explicit human review. No MCP tool approves, rejects, " +
+			"adopts or retires cognitive state.",
 		Logger: deps.Logger,
 	})
 	h := &handlers{
@@ -117,9 +119,10 @@ func registerTools(server *sdk.Server, h *handlers) {
 
 	sdk.AddTool(server, &sdk.Tool{
 		Name: ToolSubmitExperience,
-		Description: "Submit an interpreted Experience for a task as a pending cognitive proposal. Never " +
-			"creates authoritative state until a human approves the proposal. evidence_refs or source_event_ids " +
-			"must contain at least one event id.",
+		Description: "Submit an interpreted Experience for a task as a cognitive proposal. Runtime governance " +
+			"policy normally applies an L0 Experience automatically; the returned status reports accepted or " +
+			"pending (deferred validation). This tool never directly approves or adopts proposals. " +
+			"evidence_refs or source_event_ids must contain at least one event id.",
 		Annotations: additive,
 	}, h.submitExperience)
 
@@ -149,8 +152,9 @@ func registerTools(server *sdk.Server, h *handlers) {
 	sdk.AddTool(server, &sdk.Tool{
 		Name: ToolProposeLearning,
 		Description: "Submit learning proposals (Memory, Knowledge, Seed or Evaluation) derived from a " +
-			"task as pending cognitive proposals in one transaction. The tool never adopts or approves " +
-			"proposals and never modifies authoritative cognitive state; a human reviews them later.",
+			"task in one transaction. Runtime governance policy applies authorized L0-L2 proposals in that " +
+			"transaction; L3 or missing-reference proposals stay pending for human review. The returned status " +
+			"is accepted, pending or mixed. No approval or adoption tool is exposed.",
 		Annotations: additive,
 	}, h.proposeLearning)
 }

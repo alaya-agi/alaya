@@ -100,7 +100,7 @@ type learningProposalInput struct {
 type proposeLearningInput struct {
 	TaskID    string                  `json:"task_id" jsonschema:"task the learning is derived from"`
 	Summary   string                  `json:"summary,omitempty" jsonschema:"optional summary of the learning"`
-	Proposals []learningProposalInput `json:"proposals" jsonschema:"one or more proposals to submit as pending"`
+	Proposals []learningProposalInput `json:"proposals" jsonschema:"one or more proposals to submit; Runtime policy may auto-apply L0-L2, while L3 or deferred proposals remain pending"`
 }
 
 // eventView is the MCP-facing representation of an ingested lifecycle event.
@@ -136,7 +136,8 @@ type submitEventOutput struct {
 	Correlation correlationView `json:"correlation"`
 }
 
-// proposalView is the stable MCP representation of a created pending proposal.
+// proposalView is the stable MCP representation of a created proposal; its
+// status is accepted when Runtime policy applied it, otherwise pending.
 type proposalView struct {
 	ID           string    `json:"id"`
 	ProposalType string    `json:"proposal_type"`
@@ -146,7 +147,9 @@ type proposalView struct {
 	CreatedAt    time.Time `json:"created_at"`
 }
 
-// proposeLearningOutput is returned by alaya_propose_learning.
+// proposeLearningOutput is returned by alaya_propose_learning. Status is
+// "accepted" when every proposal was applied, "pending" when none was, or
+// "mixed" for a combination.
 type proposeLearningOutput struct {
 	TaskID    string         `json:"task_id"`
 	Summary   string         `json:"summary,omitempty"`

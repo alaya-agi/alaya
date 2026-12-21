@@ -175,11 +175,13 @@ func seedPayload(experienceID, knowledgeID string) map[string]any {
 	}
 }
 
-func TestProposalCreationDoesNotCreateCognitiveState(t *testing.T) {
+func TestHighImpactProposalCreationDoesNotCreateCognitiveState(t *testing.T) {
 	env := newTestEnv(t)
 	seeded := env.seedTask()
 
-	p := env.createProposal(governance.ProposalExperience, experiencePayload(seeded.taskID, seeded.eventIDs), "")
+	payload := seedPayload("missing-experience", "missing-knowledge")
+	payload["applicability"] = "global"
+	p := env.createProposal(governance.ProposalSeed, payload, seeded.taskID)
 	if p.Status != governance.ProposalPending || p.ReviewedAt != nil || p.ID == "" {
 		t.Fatalf("created proposal = %+v", p)
 	}
@@ -198,7 +200,8 @@ func TestProposalCreationDoesNotCreateCognitiveState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list transitions: %v", err)
 	}
-	if len(transitions) != 1 || transitions[0].FromStatus != "" || transitions[0].ToStatus != "pending" || transitions[0].Actor != "tester" {
+	if len(transitions) != 1 || transitions[0].FromStatus != "" || transitions[0].ToStatus != "pending" || transitions[0].Actor != "tester" ||
+		transitions[0].Metadata["governance_level"] != "L3" {
 		t.Errorf("transitions = %+v", transitions)
 	}
 	audits, err := env.store.ListAuditLogs(context.Background(), governance.EntityProposal, p.ID)
@@ -214,7 +217,7 @@ func TestProposalCreationDoesNotCreateCognitiveState(t *testing.T) {
 	}
 }
 
-func TestApproveExperienceProposalCreatesProvenance(t *testing.T) {
+func TestAutomaticExperienceProposalCreatesProvenance(t *testing.T) {
 	env := newTestEnv(t)
 	seeded := env.seedTask()
 	ctx := context.Background()
@@ -224,17 +227,16 @@ func TestApproveExperienceProposalCreatesProvenance(t *testing.T) {
 	delete(payload, "task_id")
 	p := env.createProposal(governance.ProposalExperience, payload, seeded.taskID)
 
-	res, err := env.svc.ApproveProposal(ctx, p.ID, cognitive.ReviewOptions{Actor: "reviewer", Note: "looks good"})
+	storedProposal, err := env.svc.GetProposal(ctx, p.ID)
 	if err != nil {
-		t.Fatalf("approve: %v", err)
+		t.Fatalf("get proposal: %v", err)
 	}
-	if res.Proposal.Status != governance.ProposalAccepted || res.Proposal.ReviewedAt == nil {
-		t.Errorf("accepted proposal = %+v", res.Proposal)
+	if storedProposal.Status != governance.ProposalAccepted || storedProposal.ReviewedAt == nil ||
+		storedProposal.Metadata["governance_level"] != "L0" {
+		t.Errorf("accepted proposal = %+v", storedProposal)
 	}
-	if res.EntityType != governance.EntityExperience || res.EntityID == "" {
-		t.Fatalf("review result = %+v", res)
-	}
-	exp, err := env.svc.GetExperience(ctx, res.EntityID)
+	entityID := proposalEntityID(t, env, p.ID, "experience")
+	exp, err := env.svc.GetExperience(ctx, entityID)
 	if err != nil {
 		t.Fatalf("get experience: %v", err)
 	}
@@ -256,21 +258,21 @@ func TestApproveExperienceProposalCreatesProvenance(t *testing.T) {
 
 	proposalTransitions, _ := env.store.ListTransitions(ctx, governance.EntityProposal, p.ID)
 	if len(proposalTransitions) != 2 || proposalTransitions[0].ToStatus != "pending" || proposalTransitions[1].FromStatus != "pending" ||
-		proposalTransitions[1].ToStatus != "accepted" || proposalTransitions[1].Trigger != "proposal.approved" ||
-		proposalTransitions[1].Actor != "reviewer" || proposalTransitions[1].Reason != "looks good" {
+		proposalTransitions[1].ToStatus != "accepted" || proposalTransitions[1].Trigger != "proposal.applied" ||
+		proposalTransitions[1].Actor != "runtime" {
 		t.Errorf("proposal transitions = %+v", proposalTransitions)
 	}
-	entityTransitions, _ := env.store.ListTransitions(ctx, governance.EntityExperience, res.EntityID)
+	entityTransitions, _ := env.store.ListTransitions(ctx, governance.EntityExperience, entityID)
 	if len(entityTransitions) != 1 || entityTransitions[0].ToStatus != "created" || entityTransitions[0].Metadata["proposal_id"] != p.ID {
 		t.Errorf("entity transitions = %+v", entityTransitions)
 	}
-	entityAudits, _ := env.store.ListAuditLogs(ctx, governance.EntityExperience, res.EntityID)
+	entityAudits, _ := env.store.ListAuditLogs(ctx, governance.EntityExperience, entityID)
 	if len(entityAudits) != 1 || entityAudits[0].Action != "experience.created" || entityAudits[0].Metadata["proposal_id"] != p.ID {
 		t.Errorf("entity audits = %+v", entityAudits)
 	}
 
 	// A reviewed proposal cannot be approved again.
-	if _, err := env.svc.ApproveProposal(ctx, p.ID, cognitive.ReviewOptions{}); !errors.Is(err, governance.ErrNotPending) {
+	if _, err := env.svc.ApproveProposal(ctx, p.ID, cognitive.ReviewOptions{Actor: "reviewer"}); !errors.Is(err, governance.ErrNotPending) {
 		t.Errorf("second approve error = %v, want ErrNotPending", err)
 	}
 	if n := env.count("experiences"); n != 1 {
@@ -278,29 +280,23 @@ func TestApproveExperienceProposalCreatesProvenance(t *testing.T) {
 	}
 }
 
-func TestApproveMemoryKnowledgeSeedChain(t *testing.T) {
+func TestAutomaticMemoryKnowledgeSeedChain(t *testing.T) {
 	env := newTestEnv(t)
 	seeded := env.seedTask()
 	ctx := context.Background()
 
-	// Experience.
+	// Experience, Memory and Knowledge are applied by Runtime policy.
 	pExp := env.createProposal(governance.ProposalExperience, experiencePayload(seeded.taskID, seeded.eventIDs), seeded.taskID)
-	resExp, err := env.svc.ApproveProposal(ctx, pExp.ID, cognitive.ReviewOptions{Actor: "reviewer"})
-	if err != nil {
-		t.Fatalf("approve experience: %v", err)
-	}
+	expID := proposalEntityID(t, env, pExp.ID, "experience")
 
 	// Memory references the Experience.
-	pMem := env.createProposal(governance.ProposalMemory, memoryPayload(resExp.EntityID, seeded.eventIDs[1]), "")
-	resMem, err := env.svc.ApproveProposal(ctx, pMem.ID, cognitive.ReviewOptions{Actor: "reviewer"})
-	if err != nil {
-		t.Fatalf("approve memory: %v", err)
-	}
-	mem, err := env.svc.GetMemory(ctx, resMem.EntityID)
+	pMem := env.createProposal(governance.ProposalMemory, memoryPayload(expID, seeded.eventIDs[1]), "")
+	memID := proposalEntityID(t, env, pMem.ID, "memory")
+	mem, err := env.svc.GetMemory(ctx, memID)
 	if err != nil {
 		t.Fatalf("get memory: %v", err)
 	}
-	if mem.Type != "episodic" || mem.Status != "active" || mem.Content == "" || len(mem.SourceExperienceIDs) != 1 || mem.SourceExperienceIDs[0] != resExp.EntityID {
+	if mem.Type != "episodic" || mem.Status != "active" || mem.Content == "" || len(mem.SourceExperienceIDs) != 1 || mem.SourceExperienceIDs[0] != expID {
 		t.Errorf("memory = %+v", mem)
 	}
 	if len(mem.SourceEventIDs) != 1 || mem.SourceEventIDs[0] != seeded.eventIDs[1] || len(mem.Tags) != 2 {
@@ -308,53 +304,49 @@ func TestApproveMemoryKnowledgeSeedChain(t *testing.T) {
 	}
 
 	// Knowledge references the Memory and evidence.
-	pKn := env.createProposal(governance.ProposalKnowledge, knowledgePayload(resMem.EntityID), "")
-	resKn, err := env.svc.ApproveProposal(ctx, pKn.ID, cognitive.ReviewOptions{Actor: "reviewer"})
-	if err != nil {
-		t.Fatalf("approve knowledge: %v", err)
-	}
-	kn, err := env.svc.GetKnowledge(ctx, resKn.EntityID)
+	pKn := env.createProposal(governance.ProposalKnowledge, knowledgePayload(memID), "")
+	knID := proposalEntityID(t, env, pKn.ID, "knowledge")
+	kn, err := env.svc.GetKnowledge(ctx, knID)
 	if err != nil {
 		t.Fatalf("get knowledge: %v", err)
 	}
-	if kn.Status != "candidate" || kn.Confidence != 0.7 || len(kn.SourceMemoryIDs) != 1 || kn.SourceMemoryIDs[0] != resMem.EntityID {
+	if kn.Status != "supported" || kn.Confidence != 0.7 || len(kn.SourceMemoryIDs) != 1 || kn.SourceMemoryIDs[0] != memID {
 		t.Errorf("knowledge = %+v", kn)
 	}
 	if len(kn.EvidenceRefs) != 1 || kn.EvidenceRefs[0] != "event:evt-1" {
 		t.Errorf("knowledge evidence = %#v", kn.EvidenceRefs)
 	}
 
-	// Seed references the Experience and Knowledge; it is always a candidate.
-	pSeed := env.createProposal(governance.ProposalSeed, seedPayload(resExp.EntityID, resKn.EntityID), "")
-	resSeed, err := env.svc.ApproveProposal(ctx, pSeed.ID, cognitive.ReviewOptions{Actor: "reviewer"})
-	if err != nil {
-		t.Fatalf("approve seed: %v", err)
-	}
-	detail, err := env.svc.InspectSeed(ctx, resSeed.EntityID)
+	// A local low-risk Seed is automatically validated and adopted.
+	pSeed := env.createProposal(governance.ProposalSeed, seedPayload(expID, knID), "")
+	seedID := proposalEntityID(t, env, pSeed.ID, "seed")
+	detail, err := env.svc.InspectSeed(ctx, seedID)
 	if err != nil {
 		t.Fatalf("inspect seed: %v", err)
 	}
 	s := detail.Seed
-	if s.Status != seed.StatusCandidate || s.Name != "Verify edge cases first" || s.Strength != 0.5 || s.Confidence != 0.4 || s.Maturity != 0.2 {
+	if s.Status != seed.StatusActive || s.Name != "Verify edge cases first" || s.Strength != 0.5 || s.Confidence != 0.4 || s.Maturity != 0.2 {
 		t.Errorf("seed = %+v", s)
 	}
-	if len(s.SourceExperienceIDs) != 1 || s.SourceExperienceIDs[0] != resExp.EntityID ||
-		len(s.SourceKnowledgeIDs) != 1 || s.SourceKnowledgeIDs[0] != resKn.EntityID {
+	if len(s.SourceExperienceIDs) != 1 || s.SourceExperienceIDs[0] != expID ||
+		len(s.SourceKnowledgeIDs) != 1 || s.SourceKnowledgeIDs[0] != knID {
 		t.Errorf("seed provenance = %+v", s)
 	}
-	if len(detail.Transitions) != 1 || detail.Transitions[0].ToStatus != "candidate" || detail.Transitions[0].Metadata["proposal_id"] != pSeed.ID {
+	if len(detail.Transitions) != 3 || detail.Transitions[0].ToStatus != "candidate" || detail.Transitions[2].ToStatus != "active" ||
+		detail.Transitions[0].Metadata["proposal_id"] != pSeed.ID {
 		t.Errorf("seed transitions = %+v", detail.Transitions)
 	}
-	if len(detail.AuditLogs) != 1 || detail.AuditLogs[0].Action != "seed.created" || detail.AuditLogs[0].Metadata["proposal_id"] != pSeed.ID {
+	if len(detail.AuditLogs) != 2 || detail.AuditLogs[0].Action != "seed.created" || detail.AuditLogs[1].Action != "seed.adopted" ||
+		detail.AuditLogs[0].Metadata["proposal_id"] != pSeed.ID {
 		t.Errorf("seed audits = %+v", detail.AuditLogs)
 	}
 
 	// Seed listing respects status/origin filters.
 	seeds, err := env.svc.ListSeeds(ctx, cognitive.SeedFilter{Status: seed.StatusCandidate, OriginType: "experience"})
-	if err != nil || len(seeds) != 1 || seeds[0].ID != resSeed.EntityID {
+	if err != nil || len(seeds) != 0 {
 		t.Errorf("ListSeeds = %+v, err = %v", seeds, err)
 	}
-	if seeds, err := env.svc.ListSeeds(ctx, cognitive.SeedFilter{Status: seed.StatusActive}); err != nil || len(seeds) != 0 {
+	if seeds, err := env.svc.ListSeeds(ctx, cognitive.SeedFilter{Status: seed.StatusActive}); err != nil || len(seeds) != 1 || seeds[0].ID != seedID {
 		t.Errorf("active seeds = %+v, err = %v", seeds, err)
 	}
 }
@@ -373,7 +365,7 @@ func TestApproveMissingReferencesRollsBack(t *testing.T) {
 		t.Errorf("error does not name missing reference: %v", err)
 	}
 	// Transaction rolled back: proposal still pending, no entity, only the
-	// creation transition/audit remain.
+	// creation transition plus creation and validation-deferred audits remain.
 	still, err := env.svc.GetProposal(ctx, p.ID)
 	if err != nil {
 		t.Fatalf("get proposal: %v", err)
@@ -387,13 +379,13 @@ func TestApproveMissingReferencesRollsBack(t *testing.T) {
 	if n := env.count("cognitive_transitions"); n != 1 {
 		t.Errorf("transitions = %d, want 1", n)
 	}
-	if n := env.count("audit_logs"); n != 1 {
-		t.Errorf("audit logs = %d, want 1", n)
+	if n := env.count("audit_logs"); n != 2 {
+		t.Errorf("audit logs = %d, want 2", n)
 	}
 
 	// Missing experience for a Memory proposal.
 	pMem := env.createProposal(governance.ProposalMemory, memoryPayload("missing-exp", seeded.eventIDs[0]), "")
-	if _, err := env.svc.ApproveProposal(ctx, pMem.ID, cognitive.ReviewOptions{}); !errors.Is(err, cognitive.ErrNotFound) {
+	if _, err := env.svc.ApproveProposal(ctx, pMem.ID, cognitive.ReviewOptions{Actor: "reviewer"}); !errors.Is(err, cognitive.ErrNotFound) {
 		t.Errorf("memory missing experience error = %v, want ErrNotFound", err)
 	}
 	if n := env.count("memories"); n != 0 {
@@ -402,7 +394,7 @@ func TestApproveMissingReferencesRollsBack(t *testing.T) {
 
 	// Missing knowledge and lineage for Seed proposals.
 	pSeed := env.createProposal(governance.ProposalSeed, seedPayload("missing-exp", "missing-kn"), "")
-	if _, err := env.svc.ApproveProposal(ctx, pSeed.ID, cognitive.ReviewOptions{}); !errors.Is(err, cognitive.ErrNotFound) {
+	if _, err := env.svc.ApproveProposal(ctx, pSeed.ID, cognitive.ReviewOptions{Actor: "reviewer"}); !errors.Is(err, cognitive.ErrNotFound) {
 		t.Errorf("seed missing source error = %v, want ErrNotFound", err)
 	}
 	if n := env.count("seeds"); n != 0 {
@@ -410,55 +402,42 @@ func TestApproveMissingReferencesRollsBack(t *testing.T) {
 	}
 }
 
-func TestApproveSeedWithLineage(t *testing.T) {
+func TestAutomaticSeedWithLineage(t *testing.T) {
 	env := newTestEnv(t)
 	seeded := env.seedTask()
 	ctx := context.Background()
 
-	resExp, err := env.svc.ApproveProposal(ctx, env.createProposal(governance.ProposalExperience, experiencePayload(seeded.taskID, seeded.eventIDs), seeded.taskID).ID, cognitive.ReviewOptions{})
-	if err != nil {
-		t.Fatalf("approve experience: %v", err)
-	}
-	pMem := env.createProposal(governance.ProposalMemory, memoryPayload(resExp.EntityID, seeded.eventIDs[0]), "")
-	resMem, err := env.svc.ApproveProposal(ctx, pMem.ID, cognitive.ReviewOptions{})
-	if err != nil {
-		t.Fatalf("approve memory: %v", err)
-	}
-	resKn, err := env.svc.ApproveProposal(ctx, env.createProposal(governance.ProposalKnowledge, knowledgePayload(resMem.EntityID), "").ID, cognitive.ReviewOptions{})
-	if err != nil {
-		t.Fatalf("approve knowledge: %v", err)
-	}
+	pExp := env.createProposal(governance.ProposalExperience, experiencePayload(seeded.taskID, seeded.eventIDs), seeded.taskID)
+	expID := proposalEntityID(t, env, pExp.ID, "experience")
+	pMem := env.createProposal(governance.ProposalMemory, memoryPayload(expID, seeded.eventIDs[0]), "")
+	memID := proposalEntityID(t, env, pMem.ID, "memory")
+	pKn := env.createProposal(governance.ProposalKnowledge, knowledgePayload(memID), "")
+	knID := proposalEntityID(t, env, pKn.ID, "knowledge")
 
-	first := seedPayload(resExp.EntityID, resKn.EntityID)
+	first := seedPayload(expID, knID)
 	first["lineage"] = []string{"missing-seed"}
 	pBad := env.createProposal(governance.ProposalSeed, first, "")
-	if _, err := env.svc.ApproveProposal(ctx, pBad.ID, cognitive.ReviewOptions{}); !errors.Is(err, cognitive.ErrNotFound) {
+	if _, err := env.svc.ApproveProposal(ctx, pBad.ID, cognitive.ReviewOptions{Actor: "reviewer"}); !errors.Is(err, cognitive.ErrNotFound) {
 		t.Errorf("missing lineage seed error = %v, want ErrNotFound", err)
 	}
 
 	first["lineage"] = []string{}
 	pFirst := env.createProposal(governance.ProposalSeed, first, "")
-	resFirst, err := env.svc.ApproveProposal(ctx, pFirst.ID, cognitive.ReviewOptions{})
-	if err != nil {
-		t.Fatalf("approve first seed: %v", err)
-	}
-	second := seedPayload(resExp.EntityID, resKn.EntityID)
+	firstID := proposalEntityID(t, env, pFirst.ID, "seed")
+	second := seedPayload(expID, knID)
 	second["name"] = "Derived seed"
-	second["lineage"] = []string{resFirst.EntityID}
+	second["lineage"] = []string{firstID}
 	pSecond := env.createProposal(governance.ProposalSeed, second, "")
-	resSecond, err := env.svc.ApproveProposal(ctx, pSecond.ID, cognitive.ReviewOptions{})
-	if err != nil {
-		t.Fatalf("approve derived seed: %v", err)
-	}
-	detail, err := env.svc.InspectSeed(ctx, resSecond.EntityID)
+	secondID := proposalEntityID(t, env, pSecond.ID, "seed")
+	detail, err := env.svc.InspectSeed(ctx, secondID)
 	if err != nil {
 		t.Fatalf("inspect derived seed: %v", err)
 	}
-	if detail.Seed.Status != seed.StatusCandidate {
-		t.Errorf("derived seed status = %q, want candidate", detail.Seed.Status)
+	if detail.Seed.Status != seed.StatusActive {
+		t.Errorf("derived seed status = %q, want active", detail.Seed.Status)
 	}
-	if len(detail.Seed.Lineage) != 1 || detail.Seed.Lineage[0] != resFirst.EntityID {
-		t.Errorf("lineage = %#v, want [%s]", detail.Seed.Lineage, resFirst.EntityID)
+	if len(detail.Seed.Lineage) != 1 || detail.Seed.Lineage[0] != firstID {
+		t.Errorf("lineage = %#v, want [%s]", detail.Seed.Lineage, firstID)
 	}
 	// Listing multiple Seeds loads each Seed's provenance after closing the
 	// main row set.
@@ -467,8 +446,8 @@ func TestApproveSeedWithLineage(t *testing.T) {
 		t.Fatalf("ListSeeds = %d, err = %v", len(listed), err)
 	}
 	for _, item := range listed {
-		if len(item.SourceExperienceIDs) != 1 || item.SourceExperienceIDs[0] != resExp.EntityID ||
-			len(item.SourceKnowledgeIDs) != 1 || item.SourceKnowledgeIDs[0] != resKn.EntityID {
+		if len(item.SourceExperienceIDs) != 1 || item.SourceExperienceIDs[0] != expID ||
+			len(item.SourceKnowledgeIDs) != 1 || item.SourceKnowledgeIDs[0] != knID {
 			t.Errorf("seed %q provenance not loaded: %+v", item.ID, item)
 		}
 	}
@@ -553,7 +532,7 @@ func TestCreateProposalMissingSourceTask(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateProposal without source_task_id: %v", err)
 	}
-	if p.Status != governance.ProposalPending || p.SourceTaskID != "" {
+	if p.Status != governance.ProposalAccepted || p.SourceTaskID != "" {
 		t.Errorf("proposal = %+v", p)
 	}
 }
@@ -563,7 +542,9 @@ func TestRejectProposal(t *testing.T) {
 	seeded := env.seedTask()
 	ctx := context.Background()
 
-	p := env.createProposal(governance.ProposalSeed, seedPayload("e1", "k1"), seeded.taskID)
+	payload := seedPayload("e1", "k1")
+	payload["applicability"] = "global"
+	p := env.createProposal(governance.ProposalSeed, payload, seeded.taskID)
 	res, err := env.svc.RejectProposal(ctx, p.ID, cognitive.ReviewOptions{Actor: "reviewer", Note: "not enough evidence"})
 	if err != nil {
 		t.Fatalf("reject: %v", err)
@@ -585,10 +566,10 @@ func TestRejectProposal(t *testing.T) {
 	if len(audits) != 2 || audits[1].Action != "proposal.rejected" || audits[1].Actor != "reviewer" {
 		t.Errorf("audits = %+v", audits)
 	}
-	if _, err := env.svc.RejectProposal(ctx, p.ID, cognitive.ReviewOptions{}); !errors.Is(err, governance.ErrNotPending) {
+	if _, err := env.svc.RejectProposal(ctx, p.ID, cognitive.ReviewOptions{Actor: "reviewer"}); !errors.Is(err, governance.ErrNotPending) {
 		t.Errorf("second reject error = %v, want ErrNotPending", err)
 	}
-	if _, err := env.svc.ApproveProposal(ctx, p.ID, cognitive.ReviewOptions{}); !errors.Is(err, governance.ErrNotPending) {
+	if _, err := env.svc.ApproveProposal(ctx, p.ID, cognitive.ReviewOptions{Actor: "reviewer"}); !errors.Is(err, governance.ErrNotPending) {
 		t.Errorf("approve rejected error = %v, want ErrNotPending", err)
 	}
 }
@@ -610,14 +591,11 @@ func TestProposalAndSeedQueryFilters(t *testing.T) {
 	if err != nil || len(byType) != 1 || byType[0].ID != p2.ID {
 		t.Errorf("ListProposals memory = %+v, err = %v", byType, err)
 	}
-	if _, err := env.svc.ApproveProposal(ctx, p1.ID, cognitive.ReviewOptions{}); err != nil {
-		t.Fatalf("approve p1: %v", err)
-	}
 	accepted, err := env.svc.ListProposals(ctx, cognitive.ProposalFilter{Status: governance.ProposalAccepted})
 	if err != nil || len(accepted) != 1 || accepted[0].ID != p1.ID {
 		t.Errorf("accepted proposals = %+v, err = %v", accepted, err)
 	}
-	if _, err := env.svc.RejectProposal(ctx, p3.ID, cognitive.ReviewOptions{}); err != nil {
+	if _, err := env.svc.RejectProposal(ctx, p3.ID, cognitive.ReviewOptions{Actor: "reviewer"}); err != nil {
 		t.Fatalf("reject p3: %v", err)
 	}
 	limited, err := env.svc.ListProposals(ctx, cognitive.ProposalFilter{Limit: 1})
@@ -659,7 +637,12 @@ func TestConcurrentApproveOnlyOneWins(t *testing.T) {
 	env := newTestEnv(t)
 	seeded := env.seedTask()
 	ctx := context.Background()
-	p := env.createProposal(governance.ProposalExperience, experiencePayload(seeded.taskID, seeded.eventIDs), seeded.taskID)
+	expProposal := env.createProposal(governance.ProposalExperience, experiencePayload(seeded.taskID, seeded.eventIDs), seeded.taskID)
+	expID := proposalEntityID(t, env, expProposal.ID, "experience")
+	payload := seedPayload(expID, "")
+	delete(payload, "source_knowledge_ids")
+	payload["applicability"] = "global parser tasks"
+	p := env.createProposal(governance.ProposalSeed, payload, seeded.taskID)
 
 	const workers = 4
 	var wg sync.WaitGroup
@@ -693,7 +676,7 @@ func TestConcurrentApproveOnlyOneWins(t *testing.T) {
 	if successes != 1 || notPending != workers-1 {
 		t.Errorf("successes = %d, notPending = %d, want 1 and %d", successes, notPending, workers-1)
 	}
-	if n := env.count("experiences"); n != 1 {
-		t.Errorf("experiences = %d, want 1", n)
+	if n := env.count("seeds"); n != 1 {
+		t.Errorf("seeds = %d, want 1", n)
 	}
 }

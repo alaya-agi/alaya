@@ -266,13 +266,35 @@ func (h *handlers) proposeLearning(ctx context.Context, _ *sdk.CallToolRequest, 
 		TaskID:    taskID,
 		Summary:   strings.TrimSpace(in.Summary),
 		Count:     len(created),
-		Status:    string(governance.ProposalPending),
+		Status:    aggregateProposalStatus(created),
 		Proposals: make([]proposalView, 0, len(created)),
 	}
 	for _, p := range created {
 		out.Proposals = append(out.Proposals, toProposalView(p))
 	}
 	return nil, out, nil
+}
+
+// aggregateProposalStatus summarizes the outcome of a proposal batch: all
+// accepted, all pending (human review or deferred validation), or mixed.
+func aggregateProposalStatus(proposals []governance.CognitiveProposal) string {
+	accepted, pending := 0, 0
+	for _, p := range proposals {
+		switch p.Status {
+		case governance.ProposalAccepted:
+			accepted++
+		case governance.ProposalPending:
+			pending++
+		}
+	}
+	switch {
+	case pending == 0:
+		return string(governance.ProposalAccepted)
+	case accepted == 0:
+		return string(governance.ProposalPending)
+	default:
+		return "mixed"
+	}
 }
 
 // proposalMetadata builds the proposal metadata attached by MCP tools.

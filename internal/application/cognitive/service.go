@@ -19,7 +19,10 @@ import (
 	"github.com/google/uuid"
 )
 
-// Service implements cognitive-state proposals, review and inspection.
+const actorRuntime = "runtime"
+
+// Service implements cognitive-state proposals, Runtime governance decisions,
+// human review and inspection.
 type Service struct {
 	store                  Store
 	logger                 *slog.Logger
@@ -28,6 +31,7 @@ type Service struct {
 	maxContextItems        int
 	defaultMaxChars        int
 	requireKnowledgeReview bool
+	governance             governancePolicy
 }
 
 // ServiceOptions carries runtime policy derived from the configuration file.
@@ -48,6 +52,9 @@ type ServiceOptions struct {
 	// RequireKnowledgeReview restricts default Knowledge retrieval and context
 	// projection to validated Knowledge. Explicit status filters still apply.
 	RequireKnowledgeReview bool
+	// RequireSeedApproval requires explicit human approval for every Seed
+	// adoption. High-impact Seeds always require human approval.
+	RequireSeedApproval bool
 }
 
 // NewService creates a cognitive service backed by store with built-in
@@ -81,6 +88,9 @@ func NewServiceWithOptions(store Store, logger *slog.Logger, opts ServiceOptions
 		maxContextItems:        maxItems,
 		defaultMaxChars:        maxChars,
 		requireKnowledgeReview: opts.RequireKnowledgeReview,
+		governance: governancePolicy{
+			requireSeedApproval: opts.RequireSeedApproval,
+		},
 	}
 }
 
@@ -138,14 +148,17 @@ func (s *Service) CreateProposal(ctx context.Context, in CreateProposalInput) (g
 // creation transition and audit record, ready to persist in a transaction.
 type preparedProposal struct {
 	proposal   governance.CognitiveProposal
+	level      string
+	apply      bool
 	transition governance.CognitiveTransition
 	audit      governance.AuditLog
 }
 
 // CreateProposals validates and persists a batch of pending proposals in one
-// transaction. Either every proposal (with its creation transition and audit
-// record) is stored, or nothing is written. It never creates authoritative
-// cognitive entities (proposal is not adoption).
+// transaction. Runtime policy then executes L0/L1/L2 decisions in the same
+// transaction. L3 proposals and proposals whose provenance cannot yet be
+// validated remain pending for later review. Invalid payloads roll back the
+// whole batch; missing provenance records defer the individual proposal.
 func (s *Service) CreateProposals(ctx context.Context, inputs []CreateProposalInput) ([]governance.CognitiveProposal, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -188,6 +201,17 @@ func (s *Service) CreateProposals(ctx context.Context, inputs []CreateProposalIn
 			if err := recordAudit(ctx, tx, item.audit); err != nil {
 				return err
 			}
+			if item.apply {
+				if err := s.applyGovernanceDecision(ctx, tx, item.proposal, item.level, now); err != nil {
+					if errors.Is(err, ErrNotFound) || errors.Is(err, ErrInvalidReference) {
+						if deferErr := s.deferProposalValidation(ctx, tx, item.proposal, item.level, err, now); deferErr != nil {
+							return deferErr
+						}
+						continue
+					}
+					return err
+				}
+			}
 		}
 		return nil
 	})
@@ -197,6 +221,13 @@ func (s *Service) CreateProposals(ctx context.Context, inputs []CreateProposalIn
 	out := make([]governance.CognitiveProposal, 0, len(prepared))
 	for _, item := range prepared {
 		p := item.proposal
+		if item.apply {
+			if stored, err := s.store.GetProposal(ctx, p.ID); err != nil {
+				return nil, err
+			} else {
+				p = *stored
+			}
+		}
 		s.logger.Info("proposal created",
 			"proposal_id", p.ID,
 			"proposal_type", string(p.ProposalType),
@@ -222,6 +253,7 @@ func (s *Service) prepareProposal(in CreateProposalInput, now time.Time) (prepar
 		Metadata:     cloneMetadata(in.Metadata),
 	}
 	p.Normalize()
+	sanitizeGovernanceMetadata(p.Metadata)
 	if err := p.Validate(); err != nil {
 		return preparedProposal{}, err
 	}
@@ -236,9 +268,143 @@ func (s *Service) prepareProposal(in CreateProposalInput, now time.Time) (prepar
 	if p.SourceTaskID != "" {
 		metadata["source_task_id"] = p.SourceTaskID
 	}
-	transition := s.newTransition(governance.EntityProposal, p.ID, "", string(p.Status), "proposal created", "proposal.create", actor, now, metadata)
-	audit := s.newAudit(governance.EntityProposal, p.ID, "proposal.created", actor, fmt.Sprintf("%s proposal created", p.ProposalType), now, metadata)
-	return preparedProposal{proposal: p, transition: transition, audit: audit}, nil
+	level, reason := s.governance.classifyProposalForAudit(p)
+	governanceDecisionMetadata(p.Metadata, level, reason, p.EvidenceRefs)
+	governanceDecisionMetadata(metadata, level, reason, p.EvidenceRefs)
+	transition := s.newTransition(governance.EntityProposal, p.ID, "", string(p.Status), reason, "proposal.create", actor, now, metadata)
+	audit := s.newAudit(governance.EntityProposal, p.ID, "proposal.created", actor, fmt.Sprintf("%s proposal: %s", p.ProposalType, reason), now, metadata)
+	return preparedProposal{proposal: p, level: level, apply: s.governance.autoApply(p), transition: transition, audit: audit}, nil
+}
+
+func (s *Service) deferProposalValidation(ctx context.Context, tx Tx, p governance.CognitiveProposal, level string, cause error, now time.Time) error {
+	reason := fmt.Sprintf("runtime validation deferred: %v", cause)
+	meta := cloneMetadata(p.Metadata)
+	governanceDecisionMetadata(meta, level, reason, p.EvidenceRefs)
+	meta["decision_status"] = "deferred"
+	updated := p
+	updated.Metadata = meta
+	if err := tx.UpdateProposal(ctx, updated); err != nil {
+		return err
+	}
+	return recordAudit(ctx, tx, s.newAudit(
+		governance.EntityProposal,
+		p.ID,
+		"proposal.validation_deferred",
+		actorRuntime,
+		reason,
+		now,
+		meta,
+	))
+}
+
+// applyGovernanceDecision executes an autonomous Runtime decision for a
+// pending proposal. L3 deliberately does nothing so the proposal remains
+// available to the existing human review interface.
+func (s *Service) applyGovernanceDecision(ctx context.Context, tx Tx, p governance.CognitiveProposal, level string, now time.Time) error {
+	if level == GovernanceL3 {
+		return nil
+	}
+	switch p.ProposalType {
+	case governance.ProposalKnowledge:
+		return s.applyKnowledgeDecision(ctx, tx, p, level, now)
+	case governance.ProposalSeed:
+		return s.applySeedProposalDecision(ctx, tx, p, level, now)
+	default:
+		return s.applyProposal(ctx, tx, p, level, GovernanceL0, "proposal.applied", actorRuntime, now)
+	}
+}
+
+func (s *Service) applyKnowledgeDecision(ctx context.Context, tx Tx, p governance.CognitiveProposal, level string, now time.Time) error {
+	entityID := s.newID()
+	built, err := buildEntity(p, entityID, now)
+	if err != nil {
+		return err
+	}
+	built.knowledge.Status = s.governance.validateKnowledge(built.knowledge.Status, *built.knowledge)
+	built.initialStatus = string(built.knowledge.Status)
+	built.knowledge.UpdatedAt = now
+	return s.applyBuiltEntity(ctx, tx, p, built, level, "knowledge.validated", actorRuntime, now)
+}
+
+func (s *Service) applySeedProposalDecision(ctx context.Context, tx Tx, p governance.CognitiveProposal, level string, now time.Time) error {
+	if level != GovernanceL2 {
+		return fmt.Errorf("governance: proposal %s evaluated as %s for seed execution", p.ID, level)
+	}
+	entityID := s.newID()
+	built, err := buildEntity(p, entityID, now)
+	if err != nil {
+		return err
+	}
+	if built.seed == nil {
+		return fmt.Errorf("governance: proposal %s did not build a seed", p.ID)
+	}
+	_, authorized, reason := s.governance.seedAdoptionDecision(actorRuntime, *built.seed)
+	if !authorized {
+		return fmt.Errorf("governance: runtime seed adoption rejected for proposal %s: %s", p.ID, reason)
+	}
+	if err := s.applyBuiltEntity(ctx, tx, p, built, level, "seed.proposal.applied", actorRuntime, now); err != nil {
+		return err
+	}
+	note := "runtime supervised low-risk seed adoption"
+	return s.adoptSeedInTransaction(ctx, tx, *built.seed, GovernanceL2, reason, actorRuntime, now, note, p.EvidenceRefs)
+}
+
+func (s *Service) applyProposal(ctx context.Context, tx Tx, p governance.CognitiveProposal, level, expectedLevel, trigger, actor string, now time.Time) error {
+	if level != expectedLevel {
+		return fmt.Errorf("governance: proposal %s evaluated as %s for %s execution", p.ID, level, expectedLevel)
+	}
+	entityID := s.newID()
+	built, err := buildEntity(p, entityID, now)
+	if err != nil {
+		return err
+	}
+	return s.applyBuiltEntity(ctx, tx, p, built, level, trigger, actor, now)
+}
+
+func (s *Service) applyBuiltEntity(ctx context.Context, tx Tx, p governance.CognitiveProposal, b builtEntity, level, trigger, actor string, now time.Time) error {
+	if err := validateReferences(ctx, tx, p.ID, b); err != nil {
+		return err
+	}
+	reason := governanceDecisionReason(level, true)
+	setEntityGovernanceMetadata(&b, p.ID, level, reason, p.EvidenceRefs)
+	if err := createEntity(ctx, tx, b); err != nil {
+		return err
+	}
+	applied := p
+	if err := applied.Approve(now); err != nil {
+		return err
+	}
+	applied.Metadata = cloneMetadata(p.Metadata)
+	governanceDecisionMetadata(applied.Metadata, level, reason, p.EvidenceRefs)
+	applied.Metadata["decision_status"] = "auto_applied"
+	if err := tx.UpdateProposal(ctx, applied); err != nil {
+		return err
+	}
+	proposalMeta := map[string]string{"proposal_type": string(p.ProposalType)}
+	governanceDecisionMetadata(proposalMeta, level, reason, p.EvidenceRefs)
+	proposalMeta["decision_status"] = "auto_applied"
+	entityMeta := entityGovernanceMetadata(b)
+	entityMeta["decision_status"] = "auto_applied"
+	proposalTransition := s.newTransition(governance.EntityProposal, p.ID, string(governance.ProposalPending), string(governance.ProposalAccepted), reason, "proposal.applied", actor, now, proposalMeta)
+	entityTransition := s.newTransition(b.entityType, b.id, "", b.initialStatus, reason, trigger, actor, now, entityMeta)
+	proposalAudit := s.newAudit(governance.EntityProposal, p.ID, "proposal.applied", actor, reason, now, proposalMeta)
+	entityAudit := s.newAudit(b.entityType, b.id, string(b.entityType)+".created", actor, reason, now, entityMeta)
+	records := []struct {
+		transition governance.CognitiveTransition
+		audit      governance.AuditLog
+	}{
+		{proposalTransition, proposalAudit},
+		{entityTransition, entityAudit},
+	}
+	for _, record := range records {
+		if err := recordTransition(ctx, tx, record.transition); err != nil {
+			return err
+		}
+		if err := recordAudit(ctx, tx, record.audit); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ApproveProposal accepts a pending proposal and applies it to authoritative
@@ -255,6 +421,9 @@ func (s *Service) ApproveProposal(ctx context.Context, id string, opts ReviewOpt
 	now := s.now().UTC()
 	actor := actorOrDefault(opts.Actor)
 	note := strings.TrimSpace(opts.Note)
+	if !isHumanActor(actor) {
+		return ReviewResult{}, fmt.Errorf("%w: proposal approval requires a human actor", ErrHumanAuthorizationRequired)
+	}
 
 	var result ReviewResult
 	err := s.store.Transaction(ctx, func(tx Tx) error {
@@ -270,13 +439,13 @@ func (s *Service) ApproveProposal(ctx context.Context, id string, opts ReviewOpt
 		if err != nil {
 			return err
 		}
+		level, _ := s.governance.classifyProposalForAudit(*p)
+		authorizationReason := authorizationDecisionReason(true)
+		setEntityGovernanceMetadata(&built, p.ID, level, authorizationReason, p.EvidenceRefs)
 		if err := validateReferences(ctx, tx, p.ID, built); err != nil {
 			return err
 		}
 		if err := createEntity(ctx, tx, built); err != nil {
-			return err
-		}
-		if err := tx.UpdateProposal(ctx, *p); err != nil {
 			return err
 		}
 
@@ -285,7 +454,25 @@ func (s *Service) ApproveProposal(ctx context.Context, id string, opts ReviewOpt
 			reason = "proposal accepted"
 		}
 		proposalMeta := map[string]string{"proposal_type": string(p.ProposalType)}
-		entityMeta := map[string]string{"proposal_id": p.ID}
+		governanceDecisionMetadata(proposalMeta, level, authorizationReason, p.EvidenceRefs)
+		proposalMeta["decision_status"] = "human_approved"
+		if note != "" {
+			proposalMeta["human_note"] = note
+		}
+		entityMeta := entityGovernanceMetadata(built)
+		entityMeta["decision_status"] = "human_approved"
+		if note != "" {
+			entityMeta["human_note"] = note
+		}
+		p.Metadata = cloneMetadata(p.Metadata)
+		governanceDecisionMetadata(p.Metadata, level, authorizationReason, p.EvidenceRefs)
+		p.Metadata["decision_status"] = "human_approved"
+		if note != "" {
+			p.Metadata["human_note"] = note
+		}
+		if err := tx.UpdateProposal(ctx, *p); err != nil {
+			return err
+		}
 		proposalTransition := s.newTransition(governance.EntityProposal, p.ID, string(governance.ProposalPending), string(governance.ProposalAccepted), reason, "proposal.approved", actor, now, proposalMeta)
 		entityTransition := s.newTransition(built.entityType, built.id, "", built.initialStatus, "created from accepted proposal", "proposal.approved", actor, now, entityMeta)
 		proposalAudit := s.newAudit(governance.EntityProposal, p.ID, "proposal.accepted", actor, note, now, proposalMeta)
@@ -331,6 +518,9 @@ func (s *Service) RejectProposal(ctx context.Context, id string, opts ReviewOpti
 	now := s.now().UTC()
 	actor := actorOrDefault(opts.Actor)
 	note := strings.TrimSpace(opts.Note)
+	if !isHumanActor(actor) {
+		return ReviewResult{}, fmt.Errorf("%w: proposal rejection requires a human actor", ErrHumanAuthorizationRequired)
+	}
 
 	var result ReviewResult
 	err := s.store.Transaction(ctx, func(tx Tx) error {
@@ -341,13 +531,26 @@ func (s *Service) RejectProposal(ctx context.Context, id string, opts ReviewOpti
 		if err := p.Reject(now); err != nil {
 			return err
 		}
-		if err := tx.UpdateProposal(ctx, *p); err != nil {
-			return err
-		}
 		meta := map[string]string{"proposal_type": string(p.ProposalType)}
 		reason := note
 		if reason == "" {
 			reason = "proposal rejected"
+		}
+		level, _ := s.governance.classifyProposalForAudit(*p)
+		authorizationReason := authorizationDecisionReason(true)
+		governanceDecisionMetadata(meta, level, authorizationReason, p.EvidenceRefs)
+		meta["decision_status"] = "human_rejected"
+		if note != "" {
+			meta["human_note"] = note
+		}
+		p.Metadata = cloneMetadata(p.Metadata)
+		governanceDecisionMetadata(p.Metadata, level, authorizationReason, p.EvidenceRefs)
+		p.Metadata["decision_status"] = "human_rejected"
+		if note != "" {
+			p.Metadata["human_note"] = note
+		}
+		if err := tx.UpdateProposal(ctx, *p); err != nil {
+			return err
 		}
 		transition := s.newTransition(governance.EntityProposal, p.ID, string(governance.ProposalPending), string(governance.ProposalRejected), reason, "proposal.rejected", actor, now, meta)
 		audit := s.newAudit(governance.EntityProposal, p.ID, "proposal.rejected", actor, note, now, meta)

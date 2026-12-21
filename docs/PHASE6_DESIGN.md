@@ -2,6 +2,12 @@
 
 **Status:** Implemented (2026-12-20); verified external facts recorded below.
 
+**Governance revision note (D29, 2026-12-21):** `skills/alaya/SKILL.md` was
+updated to match Runtime L0–L3 policy: ordinary L0–L2 proposals may be applied
+automatically by the shared service, while L3 or deferred proposals stay
+pending for human review and high-impact Seeds still require human adoption.
+The hook/adapter interfaces, capture policy and redaction behavior are unchanged.
+
 ## 1. Scope
 
 Phase 6 integrates ALAYA with the first two Agents through the three mechanisms of
@@ -242,10 +248,12 @@ text when the corresponding capture flag is enabled; use `capture.events: false`
 Portable Skill with YAML frontmatter (`name: alaya`, description) instructing agents
 to: call `alaya_get_context` before substantial tasks; use relevant memories and Seeds
 while working; submit a concise Experience with `alaya_submit_experience` after
-meaningful work; call `alaya_propose_learning` only with concrete evidence; treat
-proposals as pending, never as adopted cognitive state; distinguish observed facts from
-assumptions; avoid submitting secrets or unnecessary sensitive information. Events are
-captured automatically through hooks, so the Skill does not ask the agent to call
+meaningful work; call `alaya_propose_learning` only with concrete evidence; check
+returned status and `alaya_list_seeds` rather than assuming adoption (Runtime policy
+may auto-apply L0–L2; L3/deferred stay pending for human review); never claim causal
+contribution from activation or adoption; distinguish observed facts from assumptions;
+avoid submitting secrets or unnecessary sensitive information. Events are captured
+automatically through hooks, so the Skill does not ask the agent to call
 `alaya_submit_event` for routine activity. The system keeps working through MCP alone
 when the Skill is not invoked.
 

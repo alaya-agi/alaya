@@ -910,7 +910,11 @@ Statuses:
 
 The MVP may support explicit user review through CLI.
 
-Automatic adoption can be introduced later as a configurable policy, but must never bypass hard governance constraints.
+The governance revision (D29) implements a Runtime policy with L0–L3 levels:
+ordinary L0–L2 changes may be applied automatically in the proposal transaction,
+while L3 (high-impact, security-sensitive or explicitly gated) changes require
+explicit human authorization. Automatic adoption must never bypass hard
+governance constraints.
 
 ## 9.3 Seed Evaluation
 
@@ -1271,7 +1275,7 @@ capture:
   retention_days: 0
 
 governance:
-  require_seed_approval: true
+  require_seed_approval: false
   require_knowledge_review: false
 
 logging:

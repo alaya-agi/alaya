@@ -3,6 +3,16 @@
 **Status:** Implemented (2026-12-20); verified SDK facts and decisions recorded in `TECHNICAL_DECISIONS.md` D25.
 **Sources:** `docs/mvp-design.md` §11 (MCP Interface), §12 (CLI), Phase 5 acceptance; `docs/IMPLEMENTATION_PLAN.md` §5 (MCP Integration Strategy), §6 milestone 5; `docs/TECHNICAL_DECISIONS.md` open items for Phase 5.
 
+**Governance revision note (D29, 2026-12-21):** The server still exposes exactly
+seven tools and no approval, rejection or Seed-adoption tool. `alaya_submit_experience`
+and `alaya_propose_learning` go through the shared `CreateProposal(s)` service, where
+Runtime governance policy may auto-apply L0–L2 proposals in the creation transaction.
+Their responses report `status: "accepted"`, `"pending"` (L3 or deferred validation),
+or, for batches, `"mixed"`; `alaya_propose_learning` accepts `evaluation` as well.
+L3 human review and Seed adoption remain CLI/application-only. See
+[`GOVERNANCE_REVISION_REPORT.md`](GOVERNANCE_REVISION_REPORT.md) and
+`TECHNICAL_DECISIONS.md` D29.
+
 ## 1. Scope
 
 Delivered in Phase 5:
@@ -26,7 +36,8 @@ Delivered in Phase 5:
 Explicitly **not** in Phase 5: Claude Code / Codex adapters, hooks and Agent Skill
 (Phase 6); Seed adoption workflow, contribution/evaluation records, Task A → Task B
 learning loop (Phase 7); HTTP/SSE transport, daemon mode, MCP resources/prompts/sampling;
-automatic approval of any proposal.
+automatic approval of any proposal at the Phase 5 baseline (Runtime L0–L3 policy was
+added later by D29, see the governance revision note above).
 
 Acceptance mapping (spec Phase 5):
 
@@ -34,7 +45,7 @@ Acceptance mapping (spec Phase 5):
 |---|---|
 | An external MCP client can retrieve context | `alaya_get_context` → `cognitive.Service.BuildContext` |
 | Events can be submitted | `alaya_submit_event` → `lifecycle.IngestionService.Ingest` |
-| Experiences and proposals can be submitted | `alaya_submit_experience` and `alaya_propose_learning` → `cognitive.Service.CreateProposal(s)` (pending only) |
+| Experiences and proposals can be submitted | `alaya_submit_experience` and `alaya_propose_learning` → `cognitive.Service.CreateProposal(s)` (Runtime policy may auto-apply L0–L2; L3/deferred stay pending) |
 | Memory, Knowledge and Seed can be searched | `alaya_search_memory`, `alaya_search_knowledge`, `alaya_list_seeds` → `cognitive.Service` retrieval methods |
 
 ## 2. Verified go-sdk facts (2026-12-20, v1.9.1, Go 1.27.3)
@@ -235,12 +246,14 @@ least one `source_event_id` while spec §11.1 only lists `evidence_refs`,
 handler returns `evidence_refs or source_event_ids must contain at least one event id`.
 `confidence` defaults to `0.5` so a spec-shaped call yields a neutral score instead of
 0. Passing `EvidenceRefs` on the proposal input keeps `proposals.evidence_refs` and
-`proposalView.evidence_refs` populated; approval merges payload and proposal evidence
-with duplicates removed by the Experience normalizer. Provenance references (events,
-task) are validated at approval time; the task must already exist (`source_task_id` is
-checked at creation, `ErrNotFound` surfaces as an explicit tool error). Output:
-`proposalView` (`id`, `proposal_type`, `status`, `source_task_id`, `evidence_refs`,
-`created_at`), with `status: "pending"`.
+`proposalView.evidence_refs` populated; apply/approval merges payload and proposal
+evidence with duplicates removed by the Experience normalizer. The task must already
+exist (`source_task_id` is checked at creation, `ErrNotFound` surfaces as an explicit
+tool error). Under D29 an L0 Experience is normally applied in the creation
+transaction; missing event provenance defers it as `pending` with
+`decision_status=deferred`. Output: `proposalView` (`id`, `proposal_type`, `status`,
+`source_task_id`, `evidence_refs`, `created_at`), where `status` is `accepted` or
+`pending`.
 
 ### 4.4 `alaya_search_memory` / 4.5 `alaya_search_knowledge`
 
@@ -297,8 +310,10 @@ Mapping: `ListSeeds(SeedFilter{Status, Query, Limit})`. Handler normalizes
 
 ### 4.7 `alaya_propose_learning`
 
-Description: "Submit learning proposals (Memory, Knowledge or Seed) derived from a
-task as pending proposals. Never adopts or approves them."
+Description: "Submit learning proposals (Memory, Knowledge, Seed or Evaluation)
+derived from a task in one transaction. Runtime governance policy applies authorized
+L0–L2 proposals in that transaction; L3 or missing-reference proposals stay pending
+for human review. The returned status is accepted, pending or mixed."
 
 Input:
 
@@ -309,7 +324,7 @@ type proposeLearningInput struct {
     Proposals []learningProposalInput `json:"proposals"` // at least one
 }
 type learningProposalInput struct {
-    Type    string         `json:"type"`    // memory | knowledge | seed
+    Type    string         `json:"type"`    // memory | knowledge | seed | evaluation
     Payload map[string]any `json:"payload"` // schema follows the typed proposal payload
 }
 ```
@@ -318,17 +333,18 @@ Mapping: handler trims and validates inputs, then calls
 `cognitive.Service.CreateProposals` with one `CreateProposalInput` per item
 (`Type`, `Payload` marshalled to JSON, `SourceTaskID: task_id`, `Actor: "mcp"`,
 `Metadata: {"submitted_via": "mcp"}` plus `"summary"` when provided). All proposals
-are created in a single transaction: any validation or persistence failure rolls back
-the whole batch. `type` accepts `memory`, `knowledge`, `seed` case-insensitively
-(trimmed and lowercased; `experience` is rejected here and belongs to
-`alaya_submit_experience`); unknown types return
-`unsupported proposal type "x" (supported: memory, knowledge, seed)`. `payload` is
-optional in the inferred schema so omitted or empty payloads get the handler's
-consistent `proposals[i].payload is required` error. Payloads are strictly validated
-by the existing proposal payload rules (unknown fields rejected; Seed proposals
-cannot set `status` and always become `candidate` on approval).
-Output: `proposeLearningOutput{TaskID, Summary, Count, Status: "pending", Proposals
-[]proposalView}`. No approval/adoption call exists in this server.
+are created in a single transaction: invalid payloads/persistence failures roll back
+the whole batch, while missing provenance defers only that proposal. `type` accepts
+`memory`, `knowledge`, `seed`, `evaluation` case-insensitively (trimmed and
+lowercased; `experience` is rejected here and belongs to
+`alaya_submit_experience`); unknown types return an explicit supported-types error.
+`payload` is optional in the inferred schema so omitted or empty payloads get the
+handler's consistent `proposals[i].payload is required` error. Payloads are strictly
+validated by the existing proposal payload rules (unknown fields rejected; Seed
+proposals cannot set `status` and always start as `candidate`).
+Output: `proposeLearningOutput{TaskID, Summary, Count, Status, Proposals
+[]proposalView}`, where aggregate `Status` is `"accepted"` (all applied), `"pending"`
+(none applied) or `"mixed"`. No approval/adoption call exists in this server.
 
 ## 5. Application-layer additions
 
@@ -382,7 +398,8 @@ Output: `proposeLearningOutput{TaskID, Summary, Count, Status: "pending", Propos
   from handlers → `IsError=true` results with the error text; no partial writes because
   every write goes through an application-service transaction.
 - No arbitrary SQL, no entity mutation tool beyond the governed proposal path; no
-  approval tool over MCP; `alaya_propose_learning` never adopts.
+  approval/rejection/adoption tool over MCP. Proposal tools go through Runtime policy,
+  which may auto-apply L0–L2; L3 or deferred proposals stay pending for human review.
 - Input schema enforcement is automatic (typed inputs validated against inferred
   schema before the handler runs); unknown arguments are rejected by the SDK
   (`additionalProperties: false`).
@@ -397,9 +414,10 @@ Output: `proposeLearningOutput{TaskID, Summary, Count, Status: "pending", Propos
     combined with query, no-match, 2-rune Chinese/English units, punctuation-only query
     error, limit applied after filtering.
   - `CreateProposals`: multiple proposals created in one transaction with transitions
-    and audit logs; one invalid payload rolls back all (no proposals/transitions/audit
-    rows); missing source task rolls back all; empty input error; `CreateProposal`
-    behavior unchanged.
+    and audit logs; L0–L2 auto-apply and L3/deferred pending behavior; missing
+    provenance defers only that proposal; one invalid payload rolls back all (no
+    proposals/transitions/audit rows); missing source task rolls back all; empty input
+    error; `CreateProposal` behavior unchanged.
 - **MCP integration tests (`internal/integration/mcp`, real SQLite + SDK client over
   `NewInMemoryTransports`):**
   - `ListTools`: exactly the seven names; non-empty descriptions; read-only annotations
@@ -414,12 +432,13 @@ Output: `proposeLearningOutput{TaskID, Summary, Count, Status: "pending", Propos
     `duplicate=true` and the original event; invalid `occurred_at`/empty `event_type`
     → `IsError`; invalid payload type rejected by schema (tool error); large integer
     payload numbers preserved exactly (`TestSubmitEventPreservesLargeIntegers`).
-  - `alaya_submit_experience`: spec-shaped call with `evidence_refs` creates a
-    pending Experience proposal (with `evidence_refs` echoed in the view) and no
-    authoritative row; `source_event_ids` and `confidence` overrides respected; missing
-    evidence → explicit error; unknown task → `ErrNotFound` text.
-  - `alaya_propose_learning`: memory/knowledge/seed batch creates three pending
-    proposals, no authoritative entities; unsupported type, empty proposals, invalid
+  - `alaya_submit_experience`: spec-shaped call with `evidence_refs` creates an L0
+    Experience proposal that is auto-applied (with `evidence_refs` echoed); missing
+    provenance stays pending; `source_event_ids` and `confidence` overrides respected;
+    missing evidence → explicit error; unknown task → `ErrNotFound` text.
+  - `alaya_propose_learning`: single-batch creates proposals and applies authorized
+    L0–L2 entries (aggregate status `accepted`/`pending`/`mixed`), while missing
+    provenance defers only those entries; unsupported type, empty proposals or invalid
     payload → error and no rows created (atomic); approval remains CLI-only.
   - `alaya_search_memory` / `alaya_search_knowledge`: ranked results with provenance,
     default status exclusion, limit handling, missing query → `IsError`, no activation
@@ -449,4 +468,5 @@ Output: `proposeLearningOutput{TaskID, Summary, Count, Status: "pending", Propos
   adapter `alaya-mcp`; provider-specific identity/reliability tagging belongs to the
   Phase 6 adapters.
 - No MCP tool to approve/reject proposals or inspect transition/audit history beyond
-  the fields returned by list/search/get-context tools; review stays in the CLI.
+  the fields returned by list/search/get-context tools; explicit human review and
+  Seed adoption stay in the CLI/application.

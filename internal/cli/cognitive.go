@@ -34,7 +34,7 @@ func (e *env) withCognitiveRuntime(ctx context.Context, fn func(*cognitive.Servi
 func newProposalCmd(e *env) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "proposal",
-		Short: "Review cognitive state proposals",
+		Short: "Inspect and review pending cognitive proposals",
 	}
 	cmd.AddCommand(newProposalListCmd(e), newProposalApproveCmd(e), newProposalRejectCmd(e))
 	return cmd
@@ -88,7 +88,7 @@ func newProposalApproveCmd(e *env) *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "approve <id>",
-		Short: "Approve a pending proposal and apply it to cognitive state",
+		Short: "Approve a pending L3 or deferred proposal and apply it to cognitive state",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return e.withCognitiveRuntime(cmd.Context(), func(svc *cognitive.Service) error {
@@ -105,7 +105,7 @@ func newProposalApproveCmd(e *env) *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().StringVar(&actor, "actor", "cli", "reviewer identity recorded in transitions and audit logs")
+	cmd.Flags().StringVar(&actor, "actor", "cli", "human reviewer identity recorded in transitions and audit logs")
 	cmd.Flags().StringVar(&note, "note", "", "optional review note recorded in transitions and audit logs")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output JSON")
 	return cmd
@@ -116,7 +116,7 @@ func newProposalRejectCmd(e *env) *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "reject <id>",
-		Short: "Reject a pending proposal without modifying cognitive state",
+		Short: "Reject a pending L3 or deferred proposal without modifying cognitive state",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return e.withCognitiveRuntime(cmd.Context(), func(svc *cognitive.Service) error {
@@ -133,7 +133,7 @@ func newProposalRejectCmd(e *env) *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().StringVar(&actor, "actor", "cli", "reviewer identity recorded in transitions and audit logs")
+	cmd.Flags().StringVar(&actor, "actor", "cli", "human reviewer identity recorded in transitions and audit logs")
 	cmd.Flags().StringVar(&note, "note", "", "optional review note recorded in transitions and audit logs")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "output JSON")
 	return cmd

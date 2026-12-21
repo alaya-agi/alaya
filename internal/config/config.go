@@ -96,8 +96,9 @@ type CaptureConfig struct {
 
 // GovernanceConfig controls which cognitive changes require explicit approval.
 type GovernanceConfig struct {
-	// RequireSeedApproval must be true: explicit Seed adoption approval is
-	// mandatory and automatic adoption is not supported.
+	// RequireSeedApproval requires human approval for every Seed adoption.
+	// High-impact Seeds always require human approval regardless of this
+	// setting.
 	RequireSeedApproval bool `yaml:"require_seed_approval"`
 	// RequireKnowledgeReview restricts default Knowledge retrieval and context
 	// projection to validated Knowledge when true; explicit status filters
@@ -130,7 +131,7 @@ func Default() Config {
 			RawPayloads: false,
 		},
 		Governance: GovernanceConfig{
-			RequireSeedApproval:    true,
+			RequireSeedApproval:    false,
 			RequireKnowledgeReview: false,
 		},
 		Logging: LoggingConfig{
@@ -425,9 +426,6 @@ func (c Config) Validate() error {
 	}
 	if c.Capture.RetentionDays < 0 {
 		problems = append(problems, fmt.Sprintf("capture.retention_days: must be >= 0 (0 means no automatic deletion), got %d", c.Capture.RetentionDays))
-	}
-	if !c.Governance.RequireSeedApproval {
-		problems = append(problems, "governance.require_seed_approval: must be true (explicit Seed adoption approval is required; automatic adoption is not supported)")
 	}
 	switch c.Logging.Level {
 	case "debug", "info", "warn", "error":

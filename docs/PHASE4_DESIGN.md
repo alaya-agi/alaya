@@ -3,6 +3,16 @@
 **Status:** Implemented (2026-12-20); verification and the concurrent-init reliability fix are recorded in `TECHNICAL_DECISIONS.md` D24.
 **Sources:** `docs/mvp-design.md` §8 (Task Initialization, Context Projection, Retrieval), §6.9 (Seed), §9.3 (Seed Evaluation), §15/§16, `docs/IMPLEMENTATION_PLAN.md` milestone 4 and **Phase 4 addendum** (§12), `docs/TECHNICAL_DECISIONS.md` D24.
 
+**Governance revision note (D29, 2026-12-21):** Retrieval and context rules are
+unchanged: only `active` Memories, `supported`/`validated` Knowledge (`validated`
+only when `governance.require_knowledge_review` is true), and applicable `active`
+Seeds are eligible; candidate, rejected, deprecated, retired and other inactive
+objects are excluded from ordinary context. Governance may now create/advance
+objects automatically under L0–L2 policy, but provisional objects are still not
+treated as fully trusted, Seed activation remains separate from causal
+contribution, and L3 objects are not effective before human authorization. See
+[`GOVERNANCE_REVISION_REPORT.md`](GOVERNANCE_REVISION_REPORT.md).
+
 ## 1. Scope
 
 Delivered in Phase 4:
