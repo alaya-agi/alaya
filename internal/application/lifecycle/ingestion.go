@@ -31,13 +31,19 @@ type IngestResult struct {
 }
 
 // IngestionOptions configures optional ingestion behavior. The zero value is
-// the safe default: raw provider events are not retained.
+// the safe default: raw provider events are not retained and no retention
+// cleanup runs.
 type IngestionOptions struct {
 	// PreserveRawPayloads controls whether the provider's raw event is stored.
 	// It mirrors capture.raw_payloads (default false). When false, RawEvent is
 	// discarded before validation and persistence; the normalized payload is
 	// still stored.
 	PreserveRawPayloads bool
+	// RawRetentionDays mirrors capture.retention_days: when > 0, raw provider
+	// payloads stored on events created more than this many days ago are
+	// cleared during ingestion. Normalized events and payloads are retained
+	// (0 disables automatic deletion; negative values behave like 0).
+	RawRetentionDays int
 }
 
 // IngestionService ingests lifecycle events idempotently, normalizes them,
@@ -48,6 +54,7 @@ type IngestionService struct {
 	now                 func() time.Time
 	newID               func() string
 	preserveRawPayloads bool
+	rawRetentionDays    int
 }
 
 // NewIngestionService creates an ingestion service backed by store.
@@ -55,12 +62,17 @@ func NewIngestionService(store Store, logger *slog.Logger, opts IngestionOptions
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
+	retentionDays := opts.RawRetentionDays
+	if retentionDays < 0 {
+		retentionDays = 0
+	}
 	return &IngestionService{
 		store:               store,
 		logger:              logger,
 		now:                 func() time.Time { return time.Now().UTC() },
 		newID:               func() string { return uuid.NewString() },
 		preserveRawPayloads: opts.PreserveRawPayloads,
+		rawRetentionDays:    retentionDays,
 	}
 }
 
@@ -115,7 +127,18 @@ func (s *IngestionService) Ingest(ctx context.Context, incoming event.LifecycleE
 	}
 
 	var result IngestResult
+	var purged int64
 	err := s.store.Transaction(ctx, func(tx Tx) error {
+		// Raw payload retention runs inside the ingestion transaction so it is
+		// atomic with (and bounded by the cadence of) accepted lifecycle events.
+		if s.rawRetentionDays > 0 {
+			cutoff := now.Add(-time.Duration(s.rawRetentionDays) * 24 * time.Hour)
+			n, err := tx.PurgeRawPayloads(ctx, cutoff)
+			if err != nil {
+				return fmt.Errorf("purge expired raw payloads: %w", err)
+			}
+			purged = n
+		}
 		// Idempotency check inside the transaction (transactions begin with the
 		// SQLite write lock, so concurrent writers serialize here).
 		existing, err := tx.FindEventByIdempotencyKey(ctx, evt.IdempotencyKey)
@@ -164,6 +187,12 @@ func (s *IngestionService) Ingest(ctx context.Context, incoming event.LifecycleE
 			return result, nil
 		}
 		return IngestResult{}, err
+	}
+	if purged > 0 {
+		s.logger.Info("expired raw payloads purged",
+			"count", purged,
+			"retention_days", s.rawRetentionDays,
+		)
 	}
 	s.logResult(result)
 	return result, nil

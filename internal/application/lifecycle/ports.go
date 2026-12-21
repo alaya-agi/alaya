@@ -10,6 +10,7 @@ package lifecycle
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/alaya-agi/alaya/internal/domain/agent"
 	"github.com/alaya-agi/alaya/internal/domain/event"
@@ -143,4 +144,8 @@ type Tx interface {
 	FindEventByIdempotencyKey(ctx context.Context, key string) (*event.LifecycleEvent, error)
 	FindEventByID(ctx context.Context, id string) (*event.LifecycleEvent, error)
 	InsertEvent(ctx context.Context, e event.LifecycleEvent) error
+	// PurgeRawPayloads clears raw_event on events created before the given
+	// cutoff and returns the number of rows cleared. Normalized events,
+	// payloads and provenance are never modified.
+	PurgeRawPayloads(ctx context.Context, before time.Time) (int64, error)
 }

@@ -21,22 +21,66 @@ import (
 
 // Service implements cognitive-state proposals, review and inspection.
 type Service struct {
-	store  Store
-	logger *slog.Logger
-	now    func() time.Time
-	newID  func() string
+	store                  Store
+	logger                 *slog.Logger
+	now                    func() time.Time
+	newID                  func() string
+	maxContextItems        int
+	defaultMaxChars        int
+	requireKnowledgeReview bool
 }
 
-// NewService creates a cognitive service backed by store.
+// ServiceOptions carries runtime policy derived from the configuration file.
+// Zero values keep the built-in defaults (no additional total item cap and a
+// 4000-rune context budget); knowledge review is not required by default.
+type ServiceOptions struct {
+	// MaxContextItems caps the total number of items projected across
+	// Memories, Knowledge and Seeds in one context build. Values <= 0 keep the
+	// built-in behavior (no additional total cap beyond per-section limits);
+	// values above the combined per-section maxima are clamped.
+	MaxContextItems int
+	// DefaultMaxChars is the default projected text budget in runes when a
+	// request does not set MaxChars. It mirrors runtime.max_context_tokens: a
+	// token budget is conservatively enforced as a rune budget because every
+	// token contains at least one rune. Values <= 0 use the 4000-rune fallback;
+	// values above the 100000 maximum are clamped.
+	DefaultMaxChars int
+	// RequireKnowledgeReview restricts default Knowledge retrieval and context
+	// projection to validated Knowledge. Explicit status filters still apply.
+	RequireKnowledgeReview bool
+}
+
+// NewService creates a cognitive service backed by store with built-in
+// defaults (equivalent to NewServiceWithOptions with zero options).
 func NewService(store Store, logger *slog.Logger) *Service {
+	return NewServiceWithOptions(store, logger, ServiceOptions{})
+}
+
+// NewServiceWithOptions creates a cognitive service backed by store with the
+// given runtime policy options.
+func NewServiceWithOptions(store Store, logger *slog.Logger, opts ServiceOptions) *Service {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
+	maxItems := opts.MaxContextItems
+	if maxItems > contextMaxItemsLimit {
+		maxItems = contextMaxItemsLimit
+	}
+	maxChars := opts.DefaultMaxChars
+	switch {
+	case maxChars <= 0:
+		maxChars = contextDefaultMaxChars
+	case maxChars > contextMaxCharsLimit:
+		maxChars = contextMaxCharsLimit
+	}
 	return &Service{
-		store:  store,
-		logger: logger,
-		now:    func() time.Time { return time.Now().UTC() },
-		newID:  func() string { return uuid.NewString() },
+		store:                  store,
+		logger:                 logger,
+		now:                    func() time.Time { return time.Now().UTC() },
+		newID:                  func() string { return uuid.NewString() },
+		maxContextItems:        maxItems,
+		defaultMaxChars:        maxChars,
+		requireKnowledgeReview: opts.RequireKnowledgeReview,
 	}
 }
 

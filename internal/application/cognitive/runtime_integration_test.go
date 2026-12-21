@@ -671,6 +671,92 @@ func TestBuildContextLimitsAndValidation(t *testing.T) {
 	}
 }
 
+func TestConfiguredRuntimePolicy(t *testing.T) {
+	ctx := context.Background()
+	f := newRuntimeFixture(t)
+	f.addMemory(memoryFixture{ID: "mem-parser", Content: "parser alpha", Summary: "note", CreatedAt: f.base})
+	f.addMemory(memoryFixture{ID: "mem-small", Content: "parser", Summary: "", CreatedAt: f.base.Add(2 * time.Hour)})
+	f.addKnowledge(knowledgeFixture{ID: "kn-supported", Title: "Parser supported", Claim: "parser supported claim", Confidence: 0.6, Status: "supported", CreatedAt: f.base})
+	f.addKnowledge(knowledgeFixture{ID: "kn-validated", Title: "Parser validated", Claim: "parser validated claim", Confidence: 0.8, Status: "validated", CreatedAt: f.base.Add(time.Hour)})
+	f.addSeed(seedFixture{ID: "seed-parser", Name: "Parser seed", Description: "parser plan", Disposition: "prepare parser", Applicability: "", Strength: 0.8, Confidence: 0.8, Maturity: 0.8, CreatedAt: f.base})
+
+	// runtime.max_context_items caps the total across sections in order
+	// Memories -> Knowledge -> Seeds; items beyond the cap are omitted and no
+	// activation row is recorded for an omitted Seed.
+	capped := cognitive.NewServiceWithOptions(f.env.store, nil, cognitive.ServiceOptions{
+		MaxContextItems: 2,
+		DefaultMaxChars: 10000,
+	})
+	out, err := capped.BuildContext(ctx, cognitive.ContextRequest{
+		TaskID:          "task-cap",
+		TaskDescription: "parser",
+		MemoryLimit:     1,
+		KnowledgeLimit:  1,
+	})
+	if err != nil {
+		t.Fatalf("capped BuildContext: %v", err)
+	}
+	if len(out.Memories) != 1 || len(out.Knowledge) != 1 || len(out.Seeds) != 0 {
+		t.Fatalf("capped projection = memories %d, knowledge %d, seeds %d", len(out.Memories), len(out.Knowledge), len(out.Seeds))
+	}
+	if len(out.Uncertainties) != 1 || out.Uncertainties[0] != "context size limit omitted 1 candidate item(s)" {
+		t.Errorf("capped uncertainties = %v", out.Uncertainties)
+	}
+	if n := f.env.count("seed_activations"); n != 0 {
+		t.Errorf("capped context recorded %d activations, want 0", n)
+	}
+
+	// runtime.max_context_tokens is the default text budget when a request does
+	// not set MaxChars; an explicit MaxChars still overrides it.
+	tight := cognitive.NewServiceWithOptions(f.env.store, nil, cognitive.ServiceOptions{DefaultMaxChars: 10})
+	out, err = tight.BuildContext(ctx, cognitive.ContextRequest{TaskID: "task-budget-default", TaskDescription: "parser"})
+	if err != nil {
+		t.Fatalf("tight BuildContext: %v", err)
+	}
+	if len(out.Memories) != 1 || out.Memories[0].MemoryID != "mem-small" || len(out.Knowledge) != 0 || len(out.Seeds) != 0 {
+		t.Fatalf("configured default budget projection = %+v", out)
+	}
+	if len(out.Uncertainties) == 0 || !strings.Contains(strings.Join(out.Uncertainties, "|"), "context size limit omitted") {
+		t.Errorf("configured default budget uncertainties = %v", out.Uncertainties)
+	}
+	out, err = tight.BuildContext(ctx, cognitive.ContextRequest{TaskID: "task-budget-explicit", TaskDescription: "parser", MaxChars: 10000})
+	if err != nil {
+		t.Fatalf("explicit budget BuildContext: %v", err)
+	}
+	if len(out.Memories) != 2 || len(out.Knowledge) != 2 || len(out.Seeds) != 1 {
+		t.Errorf("explicit budget override projection = memories %d, knowledge %d, seeds %d", len(out.Memories), len(out.Knowledge), len(out.Seeds))
+	}
+
+	// governance.require_knowledge_review restricts default Knowledge retrieval
+	// and projection to validated records; explicit status filters still work.
+	hits, err := f.env.svc.SearchKnowledge(ctx, cognitive.KnowledgeSearchFilter{Query: "parser"})
+	if err != nil || len(hits) != 2 {
+		t.Fatalf("default knowledge search = %d hits, err=%v", len(hits), err)
+	}
+	strict := cognitive.NewServiceWithOptions(f.env.store, nil, cognitive.ServiceOptions{RequireKnowledgeReview: true})
+	hits, err = strict.SearchKnowledge(ctx, cognitive.KnowledgeSearchFilter{Query: "parser"})
+	if err != nil {
+		t.Fatalf("strict knowledge search: %v", err)
+	}
+	if len(hits) != 1 || hits[0].Knowledge.ID != "kn-validated" {
+		t.Errorf("strict knowledge search hits = %+v", hits)
+	}
+	hits, err = strict.SearchKnowledge(ctx, cognitive.KnowledgeSearchFilter{
+		Query:    "parser",
+		Statuses: []knowledge.Status{knowledge.StatusSupported},
+	})
+	if err != nil || len(hits) != 1 || hits[0].Knowledge.ID != "kn-supported" {
+		t.Errorf("explicit status search under review policy = %+v, err=%v", hits, err)
+	}
+	out, err = strict.BuildContext(ctx, cognitive.ContextRequest{TaskID: "task-review", TaskDescription: "parser"})
+	if err != nil {
+		t.Fatalf("strict BuildContext: %v", err)
+	}
+	if len(out.Knowledge) != 1 || out.Knowledge[0].KnowledgeID != "kn-validated" {
+		t.Errorf("strict projection knowledge = %+v", out.Knowledge)
+	}
+}
+
 func TestActivationListingAndIsolation(t *testing.T) {
 	f := newRuntimeFixture(t)
 	ctx := context.Background()

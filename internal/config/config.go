@@ -70,23 +70,38 @@ type StorageConfig struct {
 	BusyTimeout int    `yaml:"busy_timeout"` // milliseconds
 }
 
-// RuntimeConfig controls context projection limits.
+// RuntimeConfig controls default context projection limits.
 type RuntimeConfig struct {
-	MaxContextItems  int `yaml:"max_context_items"`
+	// MaxContextItems caps the total projected items across Memories,
+	// Knowledge and Seeds in one context build; 0 uses built-in behavior (no
+	// additional total cap beyond per-section limits).
+	MaxContextItems int `yaml:"max_context_items"`
+	// MaxContextTokens is the default projected text budget. Token budgets
+	// are conservatively enforced as rune budgets (every token spans at least
+	// one rune); 0 uses the built-in 4000-rune fallback.
 	MaxContextTokens int `yaml:"max_context_tokens"`
 }
 
-// CaptureConfig controls what lifecycle data is captured and how long it is kept.
+// CaptureConfig controls what lifecycle data is captured and how long raw
+// provider payloads are kept.
 type CaptureConfig struct {
-	Events        bool `yaml:"events"`
-	ToolDetails   bool `yaml:"tool_details"`
-	RawPayloads   bool `yaml:"raw_payloads"`
-	RetentionDays int  `yaml:"retention_days"`
+	Events      bool `yaml:"events"`
+	ToolDetails bool `yaml:"tool_details"`
+	RawPayloads bool `yaml:"raw_payloads"`
+	// RetentionDays clears stored raw_event payloads on events created more
+	// than this many days ago during ingestion. Normalized events and
+	// provenance are never deleted; 0 disables automatic deletion.
+	RetentionDays int `yaml:"retention_days"`
 }
 
 // GovernanceConfig controls which cognitive changes require explicit approval.
 type GovernanceConfig struct {
-	RequireSeedApproval    bool `yaml:"require_seed_approval"`
+	// RequireSeedApproval must be true: explicit Seed adoption approval is
+	// mandatory and automatic adoption is not supported.
+	RequireSeedApproval bool `yaml:"require_seed_approval"`
+	// RequireKnowledgeReview restricts default Knowledge retrieval and context
+	// projection to validated Knowledge when true; explicit status filters
+	// still apply.
 	RequireKnowledgeReview bool `yaml:"require_knowledge_review"`
 }
 
@@ -403,13 +418,16 @@ func (c Config) Validate() error {
 		problems = append(problems, fmt.Sprintf("storage.busy_timeout: must be >= 0 milliseconds, got %d", c.Storage.BusyTimeout))
 	}
 	if c.Runtime.MaxContextItems < 0 {
-		problems = append(problems, fmt.Sprintf("runtime.max_context_items: must be >= 0, got %d", c.Runtime.MaxContextItems))
+		problems = append(problems, fmt.Sprintf("runtime.max_context_items: must be >= 0 (0 uses built-in defaults), got %d", c.Runtime.MaxContextItems))
 	}
 	if c.Runtime.MaxContextTokens < 0 {
-		problems = append(problems, fmt.Sprintf("runtime.max_context_tokens: must be >= 0, got %d", c.Runtime.MaxContextTokens))
+		problems = append(problems, fmt.Sprintf("runtime.max_context_tokens: must be >= 0 (0 uses built-in defaults), got %d", c.Runtime.MaxContextTokens))
 	}
 	if c.Capture.RetentionDays < 0 {
 		problems = append(problems, fmt.Sprintf("capture.retention_days: must be >= 0 (0 means no automatic deletion), got %d", c.Capture.RetentionDays))
+	}
+	if !c.Governance.RequireSeedApproval {
+		problems = append(problems, "governance.require_seed_approval: must be true (explicit Seed adoption approval is required; automatic adoption is not supported)")
 	}
 	switch c.Logging.Level {
 	case "debug", "info", "warn", "error":
