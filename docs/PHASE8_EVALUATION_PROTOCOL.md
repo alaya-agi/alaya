@@ -15,8 +15,8 @@
 | Model | `opencode-go/deepseek-v4.1-flash` |
 | Code baseline | `d866222`（canonical-base replay；所有任务使用独立 clone） |
 | 任务总数 | 25 active：20 accumulation（T01–T16、T18、T19、T26、T27）+ 5 evaluation（T21–T25） |
-| 单次预算上限 | `max_budget_usd = 3.00`；超时 `30` 分钟；超限按失败记录 |
-| 首轮总预算上限 | `$210`（70 次计划运行 × 单次上限 `$3.00` 的最坏情况；实际以 `total_cost_usd` 汇总） |
+| 单次预算上限 | `max_budget_usd = 5.00`；超时 `30` 分钟；超限按失败记录（Amendment 1） |
+| 首轮总预算上限 | `$250`（Amendment 1；实际以 `total_cost_usd` 汇总） |
 | 重试 | 仅基础设施故障可重试一次并记录；Agent/模型失败不自动重试 |
 | 成本口径 | Claude Code `stream-json` 最终 `result` 消息的 `usage` / `total_cost_usd`（与 `--output-format json` 同源字段） |
 | 工具权限 | 按 [`PHASE8_USAGE_GUIDE.md`](PHASE8_USAGE_GUIDE.md) 的 A/B0/B/C1/C2/D 配置；`WebFetch` / `WebSearch` 在全部组禁用 |
@@ -134,14 +134,14 @@
 
 ```powershell
 $alaya = "D:\Codes\qiulin\alaya\build\phase8\bin\alaya.exe"
-$home = "<phase-root>\arms\C1\alaya-home"
+$alayaHome = "<phase-root>\arms\C1\alaya-home"
 
-.\build\phase8\bin\alaya.exe proposal list --home $home --status pending --json
-.\build\phase8\bin\alaya.exe proposal approve <proposal-id> --home $home --actor human --note "<reason>"
-.\build\phase8\bin\alaya.exe proposal reject <proposal-id> --home $home --actor human --note "<reason>"
-.\build\phase8\bin\alaya.exe seed adopt <seed-id> --home $home --actor human --note "<reason>"
-.\build\phase8\bin\alaya.exe seed reject <seed-id> --home $home --actor human --note "<reason>"
-.\build\phase8\bin\alaya.exe seed retire <seed-id> --home $home --actor human --note "<reason>"
+& $alaya proposal list --home $alayaHome --status pending --json
+& $alaya proposal approve <proposal-id> --home $alayaHome --actor human --note "<reason>"
+& $alaya proposal reject <proposal-id> --home $alayaHome --actor human --note "<reason>"
+& $alaya seed adopt <seed-id> --home $alayaHome --actor human --note "<reason>"
+& $alaya seed reject <seed-id> --home $alayaHome --actor human --note "<reason>"
+& $alaya seed retire <seed-id> --home $alayaHome --actor human --note "<reason>"
 ```
 
 每次审查后向 [`scripts/phase8/templates/human-review-log.csv`](../scripts/phase8/templates/human-review-log.csv) 追加一行，至少记录 timestamp、task、proposal/seed、decision、人工分钟数、note；无审查也记录 `0` 分钟。人工分钟数计入 C1 的 Task Completion Cost，并单独报告。
@@ -156,3 +156,13 @@ $home = "<phase-root>\arms\C1\alaya-home"
 ## 10. 交付与判定
 
 P8.3/P8.4 结束后必须报告：任务成功与失败、成本、重复错误、Context Precision、Knowledge Reuse、Seed Utility 案例、四类失败、人工分钟数、污染/无效运行，以及 H1–H4 各自的支持/反对/不确定结论。任何未运行的臂或任务均明确标记“未运行”，不得推断其结果。
+
+## 11. Amendments
+
+### Amendment 1 — Budget recalibration after P8-T01/B（2026-12-21）
+
+P8-T01/B completed the requested implementation and passed the full Go test suite, but hit `error_max_budget_usd` at 76 turns / `$3.0157` while making its final cognitive submission (no Experience was recorded). The `$3.00` cap was too close to legitimate task cost and would systematically truncate cognitive accumulation.
+
+- Per-run cap raised from `$3.00` to `$5.00`; total first-round cap raised from `$210` to `$250`.
+- P8-T01/B may be retried once under the amended cap as a budget/protocol infrastructure retry; the original artifacts are retained and marked superseded, and the retry is recorded in the pilot records.
+- No other task receives a retry for Agent/model failure; this amendment applies to all remaining runs.

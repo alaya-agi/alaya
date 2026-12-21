@@ -11,12 +11,12 @@
 
 ```powershell
 $base = "build/phase8/my-run"
-$home = "$base/alaya-home"
+$alayaHome = "$base/alaya-home"
 
 go build -o build/phase8/bin/alaya.exe ./cmd/alaya
-.\build\phase8\bin\alaya.exe init --home $home
-.\build\phase8\bin\alaya.exe doctor --home $home
-.\build\phase8\bin\alaya.exe config show --home $home
+.\build\phase8\bin\alaya.exe init --home $alayaHome
+.\build\phase8\bin\alaya.exe doctor --home $alayaHome
+.\build\phase8\bin\alaya.exe config show --home $alayaHome
 ```
 
 默认配置要点：
@@ -47,7 +47,7 @@ go build -o build/phase8/bin/alaya.exe ./cmd/alaya
 
 ```powershell
 .\scripts\phase8\Run-PilotTask.ps1 -TaskId P8-T01 -Arm C1 -PhaseRoot build\phase8\pilot `
-  -MaxBudgetUsd 3.00 -TimeoutMinutes 30
+  -MaxBudgetUsd 5.00 -TimeoutMinutes 30
 ```
 
 `Run-PilotTask.ps1` 在未提供 `-Prompt` / `-PromptFile` 时从冻结的 `docs/PHASE8_TASK_CATALOG.md` 生成相同任务 prompt；会加载用户 `.claude/settings.json` 的 `env` 到子进程（不写入产物），使用冻结模型 `opencode-go/deepseek-v4.1-flash`、`--output-format stream-json --verbose`、`--strict-mcp-config`、`--permission-mode dontAsk`，并把完整会话、`result.json`、diff、运行前后状态快照和实际 Context 保存到 `build/phase8/...`（gitignored）。Hooks 配置写在 run 目录的 `hooks-settings.json`，通过 `--settings` 传入，不放进任务 repo。
@@ -61,7 +61,7 @@ go build -o build/phase8/bin/alaya.exe ./cmd/alaya
 ## 2. 备份与恢复
 
 ```powershell
-.\build\phase8\bin\alaya.exe backup create --home $home
+.\build\phase8\bin\alaya.exe backup create --home $alayaHome
 .\build\phase8\bin\alaya.exe backup restore <backup-file> --home $restoreHome --replace
 ```
 
@@ -147,10 +147,10 @@ claude -p `
 5. **Verify：**
 
 ```powershell
-.\build\phase8\bin\alaya.exe proposal list --home $home --type experience --status accepted
-.\build\phase8\bin\alaya.exe event list --home $home --limit 50
-.\build\phase8\bin\alaya.exe seed list --home $home
-.\build\phase8\bin\alaya.exe context build --home $home --task <task-id> --description "<描述>"
+.\build\phase8\bin\alaya.exe proposal list --home $alayaHome --type experience --status accepted
+.\build\phase8\bin\alaya.exe event list --home $alayaHome --limit 50
+.\build\phase8\bin\alaya.exe seed list --home $alayaHome
+.\build\phase8\bin\alaya.exe context build --home $alayaHome --task <task-id> --description "<描述>"
 ```
 
 ## 5. 任务 ID、成本与实验记录

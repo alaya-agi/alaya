@@ -505,7 +505,7 @@ Phase 8 不以“所有指标都提升”为成功条件；根据结果决定下
 - 模型：`opencode-go/deepseek-v4.1-flash`；Agent：Claude Code 2.1.353；实验期间不更换；
 - 成本采集：`Run-PilotTask.ps1` 使用 `stream-json --verbose` 捕获完整轨迹，并从最终 `result` 消息的 `usage` / `total_cost_usd` 取成本（与 `--output-format json` 同源字段）；
 - 任务 ID：每个运行记录保存 `manifest_task_id` / `hook_task_id` / `mcp_task_id` / `session_id` 并在分析时 join；
-- 预算：单次 `max_budget_usd=3.00`、`30` 分钟；首轮 70 次运行的最坏情况总上限 `$210`；
+- 预算：单次 `max_budget_usd=5.00`、`30` 分钟；首轮总上限 `$250`（见 Evaluation Protocol Amendment 1）；
 - 执行矩阵与评分协议：P8.3 运行 B/C1（40 次），P8.4 运行 A/B0/B/C1/C2/D（30 次），详见 [`PHASE8_EVALUATION_PROTOCOL.md`](PHASE8_EVALUATION_PROTOCOL.md)。
 
 ### 8.2 P8.3/P8.4 前置项（已完成，2026-12-21）
@@ -539,7 +539,7 @@ Phase 8 不以“所有指标都提升”为成功条件；根据结果决定下
 
 进入 **P8.3 Real-world Cognitive Accumulation**：
 
-1. 在固定 `PhaseRoot` 下按目录顺序运行 20 个 accumulation 任务：每任务运行 B 与 C1（共 40 次），单次预算 `$3`、超时 `30` 分钟；
+1. 在固定 `PhaseRoot` 下按目录顺序运行 20 个 accumulation 任务：每任务运行 B 与 C1（共 40 次），单次预算 `$5`、超时 `30` 分钟；
 2. 每任务后记录 Prediction Ledger、实际 Context、成本、测试结果与失败分类；C1 的 L3 审查按冻结脚本执行并记录人工分钟数；
 3. M=20 时从 C1 分叉 C2、从 B 分叉 B0 与 D，并校验 active Seed / Knowledge 可见性；
 4. 进入 P8.4：对 T21–T25 运行 A/B0/B/C1/C2/D（30 次）并按 rubric 盲评；P8.5 不阻塞 P8.3/P8.4。
