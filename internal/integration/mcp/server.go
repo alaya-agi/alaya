@@ -122,7 +122,8 @@ func registerTools(server *sdk.Server, h *handlers) {
 		Description: "Submit an interpreted Experience for a task as a cognitive proposal. Runtime governance " +
 			"policy normally applies an L0 Experience automatically; the returned status reports accepted or " +
 			"pending (deferred validation). This tool never directly approves or adopts proposals. " +
-			"evidence_refs or source_event_ids must contain at least one event id.",
+			"evidence_refs or source_event_ids must contain at least one event id. When accepted, the returned " +
+			"proposal id is also the created Experience id.",
 		Annotations: additive,
 	}, h.submitExperience)
 
@@ -154,7 +155,8 @@ func registerTools(server *sdk.Server, h *handlers) {
 		Description: "Submit learning proposals (Memory, Knowledge, Seed or Evaluation) derived from a " +
 			"task in one transaction. Runtime governance policy applies authorized L0-L2 proposals in that " +
 			"transaction; L3 or missing-reference proposals stay pending for human review. The returned status " +
-			"is accepted, pending or mixed. No approval or adoption tool is exposed.",
+			"is accepted, pending or mixed. When accepted (or later approved), the proposal id is also the " +
+			"created entity id and can be reused as a provenance reference. No approval or adoption tool is exposed.",
 		Annotations: additive,
 	}, h.proposeLearning)
 }

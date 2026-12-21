@@ -446,8 +446,7 @@ func (s *Service) applyGovernanceDecision(ctx context.Context, tx Tx, p governan
 }
 
 func (s *Service) applyKnowledgeDecision(ctx context.Context, tx Tx, p governance.CognitiveProposal, level string, evidence []string, now time.Time) (governance.CognitiveProposal, error) {
-	entityID := s.newID()
-	built, err := buildEntity(p, entityID, now)
+	built, err := buildEntity(p, p.ID, now)
 	if err != nil {
 		return governance.CognitiveProposal{}, err
 	}
@@ -461,8 +460,7 @@ func (s *Service) applySeedProposalDecision(ctx context.Context, tx Tx, p govern
 	if level != GovernanceL2 {
 		return governance.CognitiveProposal{}, fmt.Errorf("governance: proposal %s evaluated as %s for seed execution", p.ID, level)
 	}
-	entityID := s.newID()
-	built, err := buildEntity(p, entityID, now)
+	built, err := buildEntity(p, p.ID, now)
 	if err != nil {
 		return governance.CognitiveProposal{}, err
 	}
@@ -488,8 +486,7 @@ func (s *Service) applyProposal(ctx context.Context, tx Tx, p governance.Cogniti
 	if level != expectedLevel {
 		return governance.CognitiveProposal{}, fmt.Errorf("governance: proposal %s evaluated as %s for %s execution", p.ID, level, expectedLevel)
 	}
-	entityID := s.newID()
-	built, err := buildEntity(p, entityID, now)
+	built, err := buildEntity(p, p.ID, now)
 	if err != nil {
 		return governance.CognitiveProposal{}, err
 	}
@@ -572,8 +569,7 @@ func (s *Service) ApproveProposal(ctx context.Context, id string, opts ReviewOpt
 		if err := p.Approve(now); err != nil {
 			return err
 		}
-		entityID := s.newID()
-		built, err := buildEntity(*p, entityID, now)
+		built, err := buildEntity(*p, p.ID, now)
 		if err != nil {
 			return err
 		}

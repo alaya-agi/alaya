@@ -137,7 +137,8 @@ type submitEventOutput struct {
 }
 
 // proposalView is the stable MCP representation of a created proposal; its
-// status is accepted when Runtime policy applied it, otherwise pending.
+// status is accepted when Runtime policy applied it, otherwise pending. Its ID
+// is reused as the created entity ID when the proposal is applied or approved.
 type proposalView struct {
 	ID           string    `json:"id"`
 	ProposalType string    `json:"proposal_type"`

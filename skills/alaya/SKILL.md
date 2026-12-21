@@ -31,7 +31,9 @@ to treat what they return.
    Hooks do not expose their event IDs to you; if no event ID is visible and the tool
    requires one, first call `alaya_submit_event` with a meaningful event type (for
    example `task.completed`) and use the returned event ID. Never fabricate IDs.
-   Keep it factual and specific.
+   Keep it factual and specific. When the response is accepted, its `id` is also the
+   created Experience id; reuse it as `source_experience_ids` or `experience_id` in
+   later proposals.
 
 ## Proposing learning
 
@@ -39,6 +41,10 @@ to treat what they return.
    with a `type` of `memory`, `knowledge`, `seed` or `evaluation` and a matching
    `payload`) only when concrete evidence supports the Memory, Knowledge, Seed or
    Evaluation proposal. Prefer fewer, well-supported proposals over speculation.
+   For proposals that are applied or later approved, the returned `id` is also the
+   created entity id: use accepted Experience ids in Memory provenance, accepted
+   Memory ids in Knowledge `source_memory_ids`, and accepted Experience/Knowledge ids
+   in Seed provenance. Do not invent or guess entity ids.
    Evaluation proposals should state the `kind` (`experience` or `seed_contribution`),
    task/context, observable behavior, outcome, evidence refs, and whether a meaningful
    comparison exists. Never claim causal contribution: a Seed activation or a later
