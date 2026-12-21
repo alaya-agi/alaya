@@ -123,7 +123,30 @@ claude -p `
 .\build\phase8\bin\alaya.exe context build --home $home --task <task-id> --description "<描述>"
 ```
 
-## 5. 已知限制（P8.1 发现）
+## 5. 任务 ID、成本与实验记录
+
+P8.1 探针确认：hook 自动推断的 task 与 MCP 显式传入的 `task_id` 可能不是同一个 task row。每次运行记录必须同时保存：
+
+- `manifest_task_id`（任务目录中的任务 ID）
+- `hook_task_id`（由 hooks 自动创建的 task）
+- `mcp_task_id`（MCP/Skill 使用的 `task_id`）
+- `session_id`（Claude Code `result.session_id`）
+
+使用 `--output-format json` 时，Claude Code 的最终 `result` 对象包含 `usage`（input/output/cache tokens）、`total_cost_usd` 与 `session_id`，可直接用于 Task Completion Cost 和会话关联。示例：
+
+```powershell
+$raw = claude -p --output-format json ... 2>$null
+$result = $raw | ConvertFrom-Json
+$result.session_id
+$result.usage
+$result.total_cost_usd
+```
+
+如果改用交互式会话，则需要从 transcript 解析用量，或在报告中明确使用 wall-clock / 轮次 / 工具调用作为替代成本口径。
+
+计划中的实验臂工具隔离（P8.2 需验证）：A 不注册 ALAYA；B/B0/C2 禁用 `mcp__alaya__alaya_list_seeds`；B0 同时禁用 `mcp__alaya__alaya_search_knowledge`；C1 使用完整工具。配置侧配合 `require_seed_approval` / `require_knowledge_review`，不得只依赖提示词约束。
+
+## 6. 已知限制（P8.1 发现）
 
 - **Task ID 映射：** hooks 推断的 task（例如 `Untitled task` / 生成的 UUID）与 MCP 显式传入的 `task_id` 不是同一个 task row；P8.2 必须定义 manifest task ID 与 hook task 的映射方式。
 - **模型固定：** 本机默认路由模型 `opencode-go/hy4` 在本地代理返回 403；P8.1 探针改用 `zhipu/glm-5.4`。P8.2 必须固定一个可用模型并记录精确标识。

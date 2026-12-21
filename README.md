@@ -443,4 +443,5 @@ Design documents:
 - [`docs/PHASE8_VALIDATION_PLAN.md`](docs/PHASE8_VALIDATION_PLAN.md) — Phase 8 real-world cognitive validation (v2): H1–H4, A/B/C plus B0/C2/D diagnostics, metric definitions, failure taxonomy, Harness²-inspired protocol, and P8.1–P8.5 steps.
 - [`docs/PHASE8_OPERATIONAL_READINESS.md`](docs/PHASE8_OPERATIONAL_READINESS.md) — P8.1 independent readiness check: documentation, config/governance, backup/restore, and Claude Code MCP/hooks/skill probe results and limitations.
 - [`docs/PHASE8_USAGE_GUIDE.md`](docs/PHASE8_USAGE_GUIDE.md) — minimal Phase 8 usage guide: isolated ALAYA home, Claude Code MCP/hooks/skill setup, backup/restore, and known limitations.
+- [`docs/PHASE8_TASK_CATALOG_DRAFT.md`](docs/PHASE8_TASK_CATALOG_DRAFT.md) — draft candidate task pool for P8.2 (not frozen; requires maintainer confirmation and base-commit assignment).
 - [`docs/design/seed_dynamics.md`](docs/design/seed_dynamics.md) — consolidated Seed Dynamics theory: ontology, formation, strength/scope, interaction, temporality, identity, epistemology, governance, and Phase 8 validation interface.

@@ -120,6 +120,8 @@ Harness² 的参考价值主要不在其 Harness 优化技术，而在于它如�
 
 > 如果要求所有组工具集完全一致、不允许工具权限差异，或者 `require_seed_approval: true` 仍无法阻止 Agent 读取 pending Seed，则需要在 P8.2 前决定是否加一个最小的 Seed 投影/读取开关。该决定是 P8.2 的硬前置项，不应在实验中途改变。
 
+工具级隔离（P8.2 必须实际验证）：Claude Code 使用 `--allowedTools` / `--disallowedTools`；建议 B/B0/C2 禁用 `mcp__alaya__alaya_list_seeds`，B0 同时禁用 `mcp__alaya__alaya_search_knowledge`，A 不注册 ALAYA，C1 使用完整七个工具。若这种权限差异不可接受，则选择显式开关方案。
+
 ## 2. 试验对象与任务
 
 ### 2.1 首个试验仓库：ALAYA 自身
@@ -160,6 +162,8 @@ Harness² 的参考价值主要不在其 Harness 优化技术，而在于它如�
 
 关于 20–30 个任务与 P8.3 验收“至少 20 个连续任务”的关系：建议总目录为 25–30 个，其中至少 15–20 个作为积累主体、至少 5–10 个作为评估期；若总任务只有 20 个，则不存在独立的 held-out 期，只能用 rolling-origin 做跨期证据，P8.4 必须标注“无独立 held-out”。
 
+基准快照策略（P8.2 冻结）：默认建议 **canonical-base replay** — 每个任务从 manifest 指定的 base commit 启动，所有实验臂使用同一 base；ALAYA 状态跨任务连续，代码不依赖该臂上一任务的输出（需要维护者提供 canonical 任务序列/参考提交）。若选择 per-arm sequential evolution（代码随该臂上一任务演化），必须记录 base commit 分歧并调整比较口径；两种模式不得混用而不声明。
+
 ## 3. 执行协议
 
 ### 3.1 固定实验条件
@@ -176,6 +180,8 @@ Harness² 的参考价值主要不在其 Harness 优化技术，而在于它如�
 | Evaluation | 同一 rubric 与评审流程 |
 | Budget | 固定时间、轮次/token 上限；记录实际用量 |
 | Network | 默认限制；不得访问评分标准、答案或 held-out 测试 |
+
+成本采集（P8.1 已验证）：`claude -p --output-format json` 的 `result` 包含 `usage`（input/output/cache tokens）与 `total_cost_usd`。自动化任务优先使用该模式；交互式任务需解析 transcript，或明确改用 wall-clock / 轮次 / 工具调用作为替代口径，并在报告中注明。
 
 ### 3.2 隔离
 
@@ -248,6 +254,7 @@ Harness² 的参考价值主要不在其 Harness 优化技术，而在于它如�
 | 记录 | 内容 |
 | --- | --- |
 | Task ID | 任务标识 |
+| IDs | `manifest_task_id`、`hook_task_id`、`mcp_task_id`、`session_id`（P8.1 已确认 hook 推断 task 与 MCP 显式 task 不是同一 row） |
 | Experiment Group | A / B0 / B / C1 / C2 / D |
 | Model & Agent Version | 模型、Claude Code 版本、Skill 版本 |
 | Repository Snapshot | 初始 Git Commit 与结果 Commit |
@@ -374,6 +381,8 @@ P8.1 完成状态（2026-12-21）：
 - 实验结果可以追溯到具体模型、代码、配置与 ALAYA 状态版本；
 - P8.2 前待决策项（§8）已关闭。
 
+候选任务池草案见 [`PHASE8_TASK_CATALOG_DRAFT.md`](PHASE8_TASK_CATALOG_DRAFT.md)（未冻结，需维护者确认、替换并分配 base commit / 验收标准）。
+
 ### P8.3 — Real-world Cognitive Accumulation（核心阶段）
 
 目标：观察 ALAYA 在真实开发中的认知积累与质量。
@@ -492,14 +501,15 @@ Phase 8 不以“所有指标都提升”为成功条件；根据结果决定下
 5. C2 冻结时点（M）、从 C1 分叉的方式，以及“无原地 Seed 内容修订”限制的说明方式。
 6. 任务目录、held-out 切分与替换规则。
 7. 评分者、rubric、错误分类与 Prediction Ledger 的冻结版本。
-8. 成本采集来源：Claude Code transcript / 其他遥测；若 token 不可得，明确替代口径。
+8. 成本采集：P8.1 已确认 `claude -p --output-format json` 提供 `usage` 与 `total_cost_usd`；P8.2 需确认所有任务都走该模式，或定义 transcript 解析/替代口径。
 9. 网络限制、评分标准与 held-out 测试的隔离方式。
 10. 是否引入第二个仓库以支持强 P8.4 结论。
 11. L3 人工操作脚本与人工时间记账。
 12. P8.2 环境搭建、任务目录与独立评估者的负责人。
 13. 任务总数与 M/N 切分：20–30 个任务中保留多少评估期任务；若不足，接受 rolling-origin-only 的限制。
 14. 固定可用模型与路由：P8.1 探针发现默认路由 `opencode-go/hy4` 返回 403；P8.2 必须选定并记录一个可用的精确模型标识，实验期间不更换。
-15. hook 推断 task 与 manifest/MCP `task_id` 的映射规则（P8.1 探针发现两者不是同一 task row）。
+15. hook 推断 task 与 manifest/MCP `task_id` 的映射规则：P8.1 已发现两者不是同一 task row；P8.2 在每个运行记录中保存 `manifest_task_id` / `hook_task_id` / `mcp_task_id` / `session_id` 并在分析时 join。
+16. 基准快照策略：采用 canonical-base replay（推荐），还是 per-arm sequential evolution；以及 canonical 任务序列由谁提供。
 
 ## 9. 初始任务清单（当前状态）
 
@@ -545,14 +555,14 @@ P8.1 已完成，立即进入 **P8.2 Pilot Setup & Baseline**：
 
 ## Appendix B — 单次运行记录与 Context Snapshot 模板
 
-- `run_id`、`arm`、`task_id`
+- `run_id`、`arm`、`manifest_task_id`、`hook_task_id`、`mcp_task_id`、`session_id`
 - `model`、`agent_cli_version`、`skill_version`、`prompt_version`
 - `started_at`、`ended_at`、`base_commit`、`result_commit`
 - `home_path`、`db_snapshot_hash`、`schema_version`
 - `retrieved_cognition`（Memory / Knowledge / Seed 的 ID、类型、摘录、provenance）
 - `actual_context`（真正提供给 Agent 的完整 Context；标注来源与 token 数）
 - `omitted_or_truncated`（被丢弃的检索项及原因）
-- `tool_calls`、`turns`、`tokens_in/out`、`wall_clock`、`retries`
+- `tool_calls`、`turns`、`tokens_in/out`、`total_cost_usd`、`wall_clock`、`retries`
 - `exit_status`、`tests`、`verification`、`diff_summary`
 - `learning_changes`（本次产生的认知变更：类型、ID、状态、来源）
 - `evaluation`（成功/失败/错误类别/反例）
@@ -583,6 +593,7 @@ P8.1 已完成，立即进入 **P8.2 Pilot Setup & Baseline**：
 - [`design/seed_dynamics.md`](design/seed_dynamics.md) — Seed Dynamics 统一理论（冻结版）；
 - [`PHASE8_OPERATIONAL_READINESS.md`](PHASE8_OPERATIONAL_READINESS.md) — P8.1 独立核查报告与已知限制；
 - [`PHASE8_USAGE_GUIDE.md`](PHASE8_USAGE_GUIDE.md) — 隔离环境、Claude Code 接入与最小认知工作流手册；
+- [`PHASE8_TASK_CATALOG_DRAFT.md`](PHASE8_TASK_CATALOG_DRAFT.md) — P8.2 候选真实任务池（draft，未冻结）；
 - [`GOVERNANCE_REVISION_REPORT.md`](GOVERNANCE_REVISION_REPORT.md) 与 [`TECHNICAL_DECISIONS.md`](TECHNICAL_DECISIONS.md) D29 — L0–L3 治理模型；
 - [`FINAL_ACCEPTANCE_REPORT.md`](FINAL_ACCEPTANCE_REPORT.md) — Phase 7 验收与集成验证现状；
 - Harness²（Google Research）— 参考项目：<https://github.com/google-research/harness2>；论文：<https://arxiv.org/abs/2610.14224>（本项目仅作为实验方法参考，不集成）。
