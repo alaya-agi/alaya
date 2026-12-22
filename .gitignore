@@ -10,3 +10,9 @@
 
 # Local WorkBuddy workspace data (memory, probes, temp logs)
 .workbuddy/
+.idea/
+.vscode/
+.claude/
+.codex/
+.zcode/
+.zed/
