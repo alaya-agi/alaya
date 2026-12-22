@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/alaya-agi/alaya/internal/domain/event"
@@ -31,7 +32,9 @@ func newHookCmd(e *env) *cobra.Command {
 			"provider adapter and store it through the shared event ingestion service. They are " +
 			"fail-open by default: errors are reported on stderr and the command exits 0 without " +
 			"writing to stdout, so an Agent hook never disrupts the Agent. Use --strict to return " +
-			"errors with a non-zero exit status for manual testing.",
+			"errors with a non-zero exit status for manual testing. Use --task-id (or " +
+			"ALAYA_TASK_ID, or the reserved alaya_task_id hook input field) to associate hook " +
+			"events with the same explicit task ID used by MCP calls.",
 	}
 	cmd.AddCommand(
 		newHookProviderCmd(e, "claude", "Claude Code", claude.Normalize),
@@ -42,19 +45,21 @@ func newHookCmd(e *env) *cobra.Command {
 
 func newHookProviderCmd(e *env, provider, label string, normalize hookNormalizer) *cobra.Command {
 	var strict bool
+	var taskID string
 	cmd := &cobra.Command{
 		Use:   provider,
 		Short: "Normalize and ingest a " + label + " hook event from stdin",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return e.runHook(cmd.Context(), provider, normalize, strict)
+			return e.runHook(cmd.Context(), provider, normalize, strict, taskID)
 		},
 	}
 	cmd.Flags().BoolVar(&strict, "strict", false, "return a non-zero exit status when ingestion fails (default: fail open)")
+	cmd.Flags().StringVar(&taskID, "task-id", "", "explicit task ID for every hook event (default: ALAYA_TASK_ID or the alaya_task_id input field)")
 	return cmd
 }
 
-func (e *env) runHook(ctx context.Context, provider string, normalize hookNormalizer, strict bool) error {
+func (e *env) runHook(ctx context.Context, provider string, normalize hookNormalizer, strict bool, taskID string) error {
 	fail := func(err error) error {
 		if strict {
 			return err
@@ -78,9 +83,14 @@ func (e *env) runHook(ctx context.Context, provider string, normalize hookNormal
 	if err != nil {
 		return fail(err)
 	}
+	explicitTaskID := strings.TrimSpace(taskID)
+	if explicitTaskID == "" {
+		explicitTaskID = e.lookupEnv("ALAYA_TASK_ID")
+	}
 	evt, err := normalize(raw, hooks.Options{
 		IncludeToolDetails: loaded.Config.Capture.ToolDetails,
 		Now:                time.Now,
+		TaskID:             explicitTaskID,
 	})
 	if err != nil {
 		return fail(err)

@@ -55,7 +55,7 @@ Sources: `code.claude.com/docs/en/hooks`, `code.claude.com/docs/en/hooks-guide`,
   stdout. Non-blocking errors should exit 0 as well (non-zero exit codes other than 2
   are reported as hook errors; exit 2 blocks).
 - `SessionEnd` hooks share a 1.5-second budget; other command hooks default to 600s.
-- MCP registration: `claude mcp add --transport stdio alaya -- alaya serve`
+- MCP registration: `claude mcp add --transport stdio alaya -- alaya serve --provider claude-code`
   (scopes: `local` default, `project` → `.mcp.json`, `user`), verified with
   `claude mcp list` or `/mcp`.
 
@@ -78,12 +78,12 @@ Sources: `code.claude.com/docs/en/hooks`, `code.claude.com/docs/en/hooks-guide`,
   `PreCompact`/`PostCompact.trigger`; `Interrupt.turn_id/permission_mode`.
 - Exit 0 with no output is success. `SessionEnd` and `Interrupt` default to a 1-second
   timeout (maximum 3 seconds); other command hooks default to 600 seconds.
-- MCP registration: `codex mcp add alaya -- alaya serve` or in `~/.codex/config.toml`:
+- MCP registration: `codex mcp add alaya -- alaya serve --provider codex` or in `~/.codex/config.toml`:
 
   ```toml
   [mcp_servers.alaya]
   command = "alaya"
-  args = ["serve"]
+args = ["serve", "--provider", "codex"]
   ```
 
 ### 2.3 Shared shape, differing coverage
@@ -132,10 +132,10 @@ alaya hook codex  ─► codex.Normalize  ─┘
 | `source.adapter` | `claude-hooks` or `codex-hooks` |
 | `agent_id` | fixed provider agent identity: `claude-code` or `codex` (hook payload `agent_id` is a subagent id and is stored as `provider_agent_id` instead) |
 | `session_id` | provider `session_id` (required; missing → explicit adapter error) |
-| `task_id` | left empty; ingestion correlation attaches events to the session's active inferred task. Only task-initiating events (`prompt.submitted`, `task.started`) create one when no active task exists; other events stay unassigned |
+| `task_id` | explicit when supplied by `--task-id`, `ALAYA_TASK_ID`, `alaya_task_id`, or a provider schema without its own `task_id`; otherwise left empty and ingestion correlation attaches events to the session's active inferred task. Only task-initiating events (`prompt.submitted`, `task.started`) create one when no active task exists; other events stay unassigned |
 | `occurred_at` / `observed_at` | hook input has no timestamp → both set to the ingestion time (UTC; injectable `Now` for tests) |
 | `reliability` | always `observed` for hook events; never upgraded |
-| `metadata` | `provider_event`: original provider hook event name |
+| `metadata` | `provider_event`: original provider hook event name; `alaya.task.id_source`: `hook_option` or `hook_input` when an explicit Task ID was supplied |
 | `raw_event` | redacted copy of the provider's original JSON object, with tool-detail fields removed when `capture.tool_details` is false; `EventIngestionService` drops it unless `capture.raw_payloads` is true |
 | `payload` | normalized, redacted JSON object built from the provider event (below) |
 
@@ -227,12 +227,13 @@ text when the corresponding capture flag is enabled; use `capture.events: false`
 
 ## 5. Hook CLI contract
 
-`alaya hook claude [--strict]` and `alaya hook codex [--strict]`
+`alaya hook claude [--strict] [--task-id ID]` and `alaya hook codex [--strict] [--task-id ID]`
 
 1. Load config (same `--home`/`--config`/`ALAYA_HOME` resolution as other commands).
 2. If `capture.events` is false, drain stdin and exit 0 without touching the database.
 3. Read at most 16 MiB from stdin (empty input → error).
-4. Normalize with `IncludeToolDetails = capture.tool_details`, `Now = time.Now`.
+4. Resolve an explicit Task ID from `--task-id`, then `ALAYA_TASK_ID`; normalize with
+   `IncludeToolDetails = capture.tool_details`, `TaskID = resolved`, `Now = time.Now`.
 5. Open the existing runtime (same uninitialized and pending-migration errors as other
    commands) and call `EventIngestionService.Ingest`.
 6. **Fail-open by default:** any error (config, input, normalization, database state,
@@ -246,9 +247,11 @@ text when the corresponding capture flag is enabled; use `capture.events: false`
 ## 6. Agent Skill (`skills/alaya/SKILL.md`)
 
 Portable Skill with YAML frontmatter (`name: alaya`, description) instructing agents
-to: call `alaya_get_context` before substantial tasks; use relevant memories and Seeds
-while working; submit a concise Experience with `alaya_submit_experience` after
-meaningful work; call `alaya_propose_learning` only with concrete evidence; check
+to: call `alaya_get_context` before substantial tasks; keep Task, Session, Event,
+Experience and Proposal IDs distinct; use relevant memories and Seeds while working;
+obtain an Event ID from `alaya_submit_event` and submit a concise Experience with
+explicit `source_event_ids` through `alaya_submit_experience` after meaningful work;
+call `alaya_propose_learning` only with concrete accepted provenance; check
 returned status and `alaya_list_seeds` rather than assuming adoption (Runtime policy
 may auto-apply L0–L2; L3/deferred stay pending for human review); never claim causal
 contribution from activation or adoption; distinguish observed facts from assumptions;
@@ -261,14 +264,14 @@ when the Skill is not invoked.
 
 README gains an **Agent Integrations (Phase 6)** section covering:
 
-- **Claude Code:** `claude mcp add --transport stdio alaya -- alaya serve`;
+- **Claude Code:** `claude mcp add --transport stdio alaya -- alaya serve --provider claude-code`;
   `~/.claude/settings.json` hooks snippet registering `SessionStart`, `SessionEnd`,
   `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `Stop`,
   `SubagentStart`, `SubagentStop`, `PreCompact`, `PostCompact` with
   `"command": "alaya hook claude"`; copying `skills/alaya/` into the agent's skill
   directory (`.claude/skills/alaya/` or `~/.claude/skills/alaya/`).
-- **Codex:** `codex mcp add alaya -- alaya serve` (or `[mcp_servers.alaya]` in
-  `~/.codex/config.toml`); `~/.codex/hooks.json` snippet registering the Codex events
+- **Codex:** `codex mcp add alaya -- alaya serve --provider codex` (or `[mcp_servers.alaya]`
+  in `~/.codex/config.toml`); `~/.codex/hooks.json` snippet registering the Codex events
   (`SessionStart`, `SessionEnd`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`,
   `Stop`, `SubagentStart`, `SubagentStop`, `PreCompact`, `PostCompact`, `Interrupt`)
   with `"command": "alaya hook codex"`, `timeout: 3` for `SessionEnd` and `Interrupt`;
@@ -330,8 +333,9 @@ README gains an **Agent Integrations (Phase 6)** section covering:
 - `SessionStart`/`SessionEnd`/compaction/fallback events have no provider-stable
   event id, so duplicate hook invocations for those events are stored as separate
   observations.
-- Hook payloads have no task id; ALAYA task boundaries are inferred from
-  prompt/Stop events and the session's active task.
+- Hook payloads have no provider task ID by default; ALAYA task boundaries are inferred
+  from prompt/Stop events and the session's active task unless the hook command is
+  given an explicit `--task-id`, `ALAYA_TASK_ID`, or reserved `alaya_task_id` input.
 - Codex hooks require trust review and may be disabled by policy; Codex has no
   `PostToolUseFailure`/`StopFailure`, which the adapter simply never receives.
 - Redaction covers common credential keys and token patterns only (see §4.4).

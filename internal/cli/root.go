@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"strings"
 
 	"github.com/alaya-agi/alaya/internal/config"
 	"github.com/alaya-agi/alaya/internal/logging"
@@ -71,6 +72,17 @@ func (e *env) userHomeDir() (string, error) {
 		return e.opts.UserHomeDir()
 	}
 	return os.UserHomeDir()
+}
+
+// lookupEnv reads key from the injected environment lookup, falling back to
+// the process environment like config.Load does.
+func (e *env) lookupEnv(key string) string {
+	lookup := e.opts.LookupEnv
+	if lookup == nil {
+		lookup = os.LookupEnv
+	}
+	value, _ := lookup(key)
+	return strings.TrimSpace(value)
 }
 
 func (e *env) loadConfig() (*config.Loaded, error) {

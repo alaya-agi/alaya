@@ -228,3 +228,22 @@ func TestNormalizeRejectsMalformedInput(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeExplicitTaskID(t *testing.T) {
+	reserved := normalize(t, `{"session_id":"sess-c","hook_event_name":"UserPromptSubmit","turn_id":"turn-1","prompt":"Refactor","alaya_task_id":"P8R-T1"}`, false)
+	if reserved.TaskID != "P8R-T1" || reserved.Metadata[hooks.MetaTaskIDSource] != hooks.TaskIDSourceInput {
+		t.Errorf("reserved task mapping = task %q metadata %v", reserved.TaskID, reserved.Metadata)
+	}
+	generic := normalize(t, `{"session_id":"sess-c","hook_event_name":"Stop","turn_id":"turn-1","task_id":"manifest-2"}`, false)
+	if generic.TaskID != "manifest-2" || generic.Metadata[hooks.MetaTaskIDSource] != hooks.TaskIDSourceInput {
+		t.Errorf("generic task mapping = task %q metadata %v", generic.TaskID, generic.Metadata)
+	}
+	opts := hooks.Options{Now: fixedNow, TaskID: "P8R-T1"}
+	withOpts, err := codex.Normalize([]byte(`{"session_id":"sess-c","hook_event_name":"Stop","turn_id":"turn-1","task_id":"input-id"}`), opts)
+	if err != nil {
+		t.Fatalf("Normalize with option: %v", err)
+	}
+	if withOpts.TaskID != "P8R-T1" || withOpts.Metadata[hooks.MetaTaskIDSource] != hooks.TaskIDSourceOption {
+		t.Errorf("option task mapping = task %q metadata %v", withOpts.TaskID, withOpts.Metadata)
+	}
+}

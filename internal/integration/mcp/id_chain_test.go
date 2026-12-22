@@ -28,10 +28,11 @@ func TestMCPReturnedProposalIDsAreReusableAsEntityIDs(t *testing.T) {
 	experiences := make([]proposalOut, 2)
 	for i, eventID := range eventIDs {
 		env.callOK(mcpserver.ToolSubmitExperience, map[string]any{
-			"task_id":       taskID,
-			"summary":       fmt.Sprintf("Validated change %d", i),
-			"evidence_refs": []any{eventID},
-			"confidence":    0.9,
+			"task_id":          taskID,
+			"summary":          fmt.Sprintf("Validated change %d", i),
+			"evidence_refs":    []any{eventID},
+			"source_event_ids": []any{eventID},
+			"confidence":       0.9,
 		}, &experiences[i])
 		if experiences[i].Status != "accepted" {
 			t.Fatalf("experience %d status = %q, want accepted", i, experiences[i].Status)

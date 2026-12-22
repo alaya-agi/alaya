@@ -54,9 +54,19 @@ const (
 	// MetaAssociationReliability records whether the task association was
 	// explicit or inferred.
 	MetaAssociationReliability = "alaya.association.reliability"
+	// MetaTaskOrigin records how a task row was first created: explicit ID,
+	// correlation ID or inferred from a session-scoped initiating event.
+	MetaTaskOrigin = "alaya.task.origin"
+	// MetaTaskIDSource records where an explicit task ID came from when the
+	// event adapter supplied that information (for example hook_option).
+	MetaTaskIDSource = "alaya.task.id_source"
 
 	AssociationExplicit = "explicit"
 	AssociationInferred = "inferred"
+
+	TaskOriginExplicit    = "explicit"
+	TaskOriginCorrelation = "correlation"
+	TaskOriginInferred    = "inferred"
 )
 
 // CorrelationBasis identifies which rule of the task correlation priority

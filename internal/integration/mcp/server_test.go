@@ -36,6 +36,11 @@ type testEnv struct {
 
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
+	return newTestEnvWithProvider(t, "")
+}
+
+func newTestEnvWithProvider(t *testing.T, sourceProvider string) *testEnv {
+	t.Helper()
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "alaya.db")
 	db, err := sqlite.Open(ctx, sqlite.Options{Path: dbPath, BusyTimeout: 5 * time.Second, Create: true})
@@ -48,7 +53,12 @@ func newTestEnv(t *testing.T) *testEnv {
 	}
 	cog := cognitive.NewService(sqlite.NewCognitiveStore(db), nil)
 	ingestion := lifecycle.NewIngestionService(sqlite.NewLifecycleStore(db), nil, lifecycle.IngestionOptions{})
-	server, err := mcpserver.NewServer(mcpserver.Deps{Cognitive: cog, Ingestion: ingestion, Version: "test"})
+	server, err := mcpserver.NewServer(mcpserver.Deps{
+		Cognitive:      cog,
+		Ingestion:      ingestion,
+		Version:        "test",
+		SourceProvider: sourceProvider,
+	})
 	if err != nil {
 		t.Fatalf("new mcp server: %v", err)
 	}
@@ -205,12 +215,15 @@ type eventOut struct {
 }
 
 type proposalOut struct {
-	ID           string    `json:"id"`
-	ProposalType string    `json:"proposal_type"`
-	Status       string    `json:"status"`
-	SourceTaskID string    `json:"source_task_id"`
-	EvidenceRefs []string  `json:"evidence_refs"`
-	CreatedAt    time.Time `json:"created_at"`
+	ID              string    `json:"id"`
+	ProposalType    string    `json:"proposal_type"`
+	Status          string    `json:"status"`
+	DecisionStatus  string    `json:"decision_status"`
+	DecisionReason  string    `json:"decision_reason"`
+	GovernanceLevel string    `json:"governance_level"`
+	SourceTaskID    string    `json:"source_task_id"`
+	EvidenceRefs    []string  `json:"evidence_refs"`
+	CreatedAt       time.Time `json:"created_at"`
 }
 
 type proposeLearningOut struct {
@@ -383,7 +396,7 @@ func TestListToolsAndSchemas(t *testing.T) {
 	required := map[string][]string{
 		mcpserver.ToolGetContext:       {"task_id", "task_description"},
 		mcpserver.ToolSubmitEvent:      {"event_type", "agent_id"},
-		mcpserver.ToolSubmitExperience: {"task_id", "summary"},
+		mcpserver.ToolSubmitExperience: {"task_id", "summary", "source_event_ids"},
 		mcpserver.ToolSearchMemory:     {"query"},
 		mcpserver.ToolSearchKnowledge:  {"query"},
 		mcpserver.ToolListSeeds:        nil,
@@ -639,16 +652,21 @@ func TestSubmitExperienceTool(t *testing.T) {
 
 	proposal := proposalOut{}
 	env.callOK(mcpserver.ToolSubmitExperience, map[string]any{
-		"task_id":       taskID,
-		"summary":       "Found parser quote issue",
-		"situation":     "CI failed",
-		"actions":       []any{"patch parser"},
-		"outcome":       "tests pass",
-		"lessons":       []any{"escape quotes"},
-		"evidence_refs": []any{eventID},
+		"task_id":          taskID,
+		"summary":          "Found parser quote issue",
+		"situation":        "CI failed",
+		"actions":          []any{"patch parser"},
+		"outcome":          "tests pass",
+		"lessons":          []any{"escape quotes"},
+		"evidence_refs":    []any{eventID},
+		"source_event_ids": []any{eventID},
 	}, &proposal)
 	if proposal.ID == "" || proposal.ProposalType != "experience" || proposal.Status != "accepted" || proposal.SourceTaskID != taskID {
 		t.Fatalf("experience proposal = %+v", proposal)
+	}
+	if proposal.DecisionStatus != "auto_applied" || proposal.GovernanceLevel != cognitive.GovernanceL0 ||
+		!strings.Contains(proposal.DecisionReason, "runtime policy") {
+		t.Errorf("experience proposal decision diagnostics = %+v", proposal)
 	}
 	if len(proposal.EvidenceRefs) != 1 || proposal.EvidenceRefs[0] != eventID {
 		t.Errorf("proposal evidence_refs = %v, want [%s]", proposal.EvidenceRefs, eventID)
@@ -708,17 +726,35 @@ func TestSubmitExperienceTool(t *testing.T) {
 		t.Errorf("override confidence = %v, want 0.9", payload["confidence"])
 	}
 
-	// Errors: no evidence, missing summary, unknown task.
-	if errText := env.callErr(mcpserver.ToolSubmitExperience, map[string]any{"task_id": taskID, "summary": "no evidence"}); !strings.Contains(errText, "evidence_refs or source_event_ids") {
-		t.Errorf("missing evidence error = %q", errText)
+	// Errors: missing Event IDs, evidence-only input, unsupported agent_id,
+	// missing summary, and unknown task.
+	if errText := env.callErr(mcpserver.ToolSubmitExperience, map[string]any{
+		"task_id": taskID, "summary": "no evidence",
+	}); !strings.Contains(errText, "source_event_ids") {
+		t.Errorf("missing source_event_ids error = %q", errText)
 	}
 	if errText := env.callErr(mcpserver.ToolSubmitExperience, map[string]any{
-		"task_id": taskID, "summary": "", "evidence_refs": []any{eventID},
+		"task_id": taskID, "summary": "evidence only", "evidence_refs": []any{eventID},
+	}); !strings.Contains(errText, "source_event_ids") {
+		t.Errorf("evidence-only error = %q", errText)
+	}
+	if errText := env.callErr(mcpserver.ToolSubmitExperience, map[string]any{
+		"task_id": taskID, "summary": "empty event list", "source_event_ids": []any{},
+	}); !strings.Contains(errText, "Event ID") || !strings.Contains(errText, "not converted") {
+		t.Errorf("empty source_event_ids error = %q", errText)
+	}
+	if errText := env.callErr(mcpserver.ToolSubmitExperience, map[string]any{
+		"task_id": taskID, "summary": "wrong tool", "source_event_ids": []any{eventID}, "agent_id": "agent-mcp",
+	}); !strings.Contains(errText, "agent_id") {
+		t.Errorf("unsupported agent_id error = %q", errText)
+	}
+	if errText := env.callErr(mcpserver.ToolSubmitExperience, map[string]any{
+		"task_id": taskID, "summary": "", "source_event_ids": []any{eventID},
 	}); !strings.Contains(errText, "summary is required") {
 		t.Errorf("missing summary error = %q", errText)
 	}
 	if errText := env.callErr(mcpserver.ToolSubmitExperience, map[string]any{
-		"task_id": "missing-task", "summary": "orphan", "evidence_refs": []any{eventID},
+		"task_id": "missing-task", "summary": "orphan", "source_event_ids": []any{eventID},
 	}); !strings.Contains(errText, "not found") {
 		t.Errorf("missing task error = %q", errText)
 	}
@@ -807,6 +843,15 @@ func TestProposeLearningTool(t *testing.T) {
 	for i, p := range out.Proposals {
 		if p.ProposalType != wantTypes[i] || p.Status != "pending" || p.SourceTaskID != taskID || p.ID == "" {
 			t.Errorf("proposal[%d] = %+v", i, p)
+		}
+		if i < 2 {
+			if p.DecisionStatus != "deferred" || p.GovernanceLevel == "" ||
+				!strings.Contains(p.DecisionReason, "missing") {
+				t.Errorf("deferred proposal[%d] decision diagnostics = %+v", i, p)
+			}
+		} else if p.DecisionStatus != "" || p.GovernanceLevel != cognitive.GovernanceL3 ||
+			!strings.Contains(p.DecisionReason, "human authorization") {
+			t.Errorf("L3 proposal[%d] decision diagnostics = %+v", i, p)
 		}
 	}
 	if got := env.count("proposals"); got != 3 {

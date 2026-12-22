@@ -173,6 +173,7 @@ func (s *IngestionService) trackExplicitTask(ctx context.Context, tx Tx, evt *ev
 		return s.assignExistingTask(ctx, tx, evt, existing, BasisExplicitTaskID)
 	case errors.Is(err, ErrNotFound):
 		created := s.buildTask(evt.TaskID, evt)
+		created.Metadata[MetaTaskOrigin] = TaskOriginExplicit
 		if err := created.Validate(); err != nil {
 			return TaskCorrelation{}, err
 		}
@@ -195,6 +196,7 @@ func (s *IngestionService) trackCorrelatedTask(ctx context.Context, tx Tx, evt *
 	case errors.Is(err, ErrNotFound):
 		id := s.newID()
 		created := s.buildTask(id, evt)
+		created.Metadata[MetaTaskOrigin] = TaskOriginCorrelation
 		if err := created.Validate(); err != nil {
 			return TaskCorrelation{}, err
 		}
@@ -224,6 +226,7 @@ func (s *IngestionService) correlateSessionTask(ctx context.Context, tx Tx, evt 
 	}
 	id := s.newID()
 	created := s.buildTask(id, evt)
+	created.Metadata[MetaTaskOrigin] = TaskOriginInferred
 	if err := created.Validate(); err != nil {
 		return TaskCorrelation{}, err
 	}
@@ -312,6 +315,9 @@ func (s *IngestionService) buildTask(id string, evt *event.LifecycleEvent) task.
 	metadata := make(map[string]string)
 	if evt.CorrelationID != "" {
 		metadata["correlation_id"] = evt.CorrelationID
+	}
+	if source := evt.Metadata[MetaTaskIDSource]; source != "" {
+		metadata[MetaTaskIDSource] = source
 	}
 	t := task.Task{
 		ID:          id,

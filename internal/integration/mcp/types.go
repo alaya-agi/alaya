@@ -56,7 +56,8 @@ type submitEventInput struct {
 }
 
 // submitExperienceInput mirrors spec §11.1 alaya_submit_experience.
-// SourceEventIDs and Confidence are additive optional extensions.
+// SourceEventIDs and Confidence are additive extensions. SourceEventIDs is
+// required and must contain Event IDs, never Task IDs or evidence_refs.
 type submitExperienceInput struct {
 	TaskID         string            `json:"task_id" jsonschema:"task the experience is derived from"`
 	Summary        string            `json:"summary" jsonschema:"short summary of what happened"`
@@ -64,8 +65,8 @@ type submitExperienceInput struct {
 	Actions        []string          `json:"actions,omitempty" jsonschema:"optional actions taken"`
 	Outcome        string            `json:"outcome,omitempty" jsonschema:"optional outcome description"`
 	Lessons        []string          `json:"lessons,omitempty" jsonschema:"optional lessons learned"`
-	EvidenceRefs   []string          `json:"evidence_refs,omitempty" jsonschema:"evidence references; used as source_event_ids when those are omitted"`
-	SourceEventIDs []string          `json:"source_event_ids,omitempty" jsonschema:"optional event ids backing the experience; defaults to evidence_refs"`
+	EvidenceRefs   []string          `json:"evidence_refs,omitempty" jsonschema:"optional free-form evidence references; never converted into source_event_ids"`
+	SourceEventIDs []string          `json:"source_event_ids" jsonschema:"required non-empty list of Event IDs returned by alaya_submit_event; Task IDs and evidence_refs are not accepted"`
 	Confidence     *float64          `json:"confidence,omitempty" jsonschema:"optional confidence between 0 and 1; default 0.5"`
 	Metadata       map[string]string `json:"metadata,omitempty" jsonschema:"optional string metadata"`
 }
@@ -140,12 +141,15 @@ type submitEventOutput struct {
 // status is accepted when Runtime policy applied it, otherwise pending. Its ID
 // is reused as the created entity ID when the proposal is applied or approved.
 type proposalView struct {
-	ID           string    `json:"id"`
-	ProposalType string    `json:"proposal_type"`
-	Status       string    `json:"status"`
-	SourceTaskID string    `json:"source_task_id,omitempty"`
-	EvidenceRefs []string  `json:"evidence_refs,omitempty"`
-	CreatedAt    time.Time `json:"created_at"`
+	ID              string    `json:"id"`
+	ProposalType    string    `json:"proposal_type"`
+	Status          string    `json:"status"`
+	DecisionStatus  string    `json:"decision_status,omitempty"`
+	DecisionReason  string    `json:"decision_reason,omitempty"`
+	GovernanceLevel string    `json:"governance_level,omitempty"`
+	SourceTaskID    string    `json:"source_task_id,omitempty"`
+	EvidenceRefs    []string  `json:"evidence_refs,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
 }
 
 // proposeLearningOutput is returned by alaya_propose_learning. Status is

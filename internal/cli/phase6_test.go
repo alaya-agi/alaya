@@ -11,16 +11,28 @@ import (
 	"testing"
 
 	"github.com/alaya-agi/alaya/internal/domain/event"
+	"github.com/alaya-agi/alaya/internal/domain/task"
 )
 
 func runCLIWithInput(t *testing.T, sandbox string, migrationsFS fs.FS, input string, args ...string) cliResult {
 	t.Helper()
+	return runCLIWithInputEnv(t, sandbox, nil, migrationsFS, input, args...)
+}
+
+func runCLIWithInputEnv(t *testing.T, sandbox string, env map[string]string, migrationsFS fs.FS, input string, args ...string) cliResult {
+	t.Helper()
 	var out, errOut bytes.Buffer
 	opts := Options{
-		Out:        &out,
-		Err:        &errOut,
-		In:         strings.NewReader(input),
-		LookupEnv:  func(string) (string, bool) { return "", false },
+		Out: &out,
+		Err: &errOut,
+		In:  strings.NewReader(input),
+		LookupEnv: func(key string) (string, bool) {
+			if env == nil {
+				return "", false
+			}
+			value, ok := env[key]
+			return value, ok
+		},
 		Migrations: migrationsFS,
 		UserHomeDir: func() (string, error) {
 			return filepath.Join(sandbox, "fake-home"), nil
@@ -56,6 +68,15 @@ func listHookEvents(t *testing.T, sandbox, home, session string) []event.Lifecyc
 		t.Fatalf("event list: %v\nstderr: %s", res.err, res.stderr)
 	}
 	return decodeJSON[[]event.LifecycleEvent](t, "event list --json", res.stdout)
+}
+
+func listHookTasks(t *testing.T, sandbox, home string) []task.Task {
+	t.Helper()
+	res := runCLI(t, sandbox, nil, nil, "--home", home, "task", "list", "--limit", "100", "--json")
+	if res.err != nil {
+		t.Fatalf("task list: %v\nstderr: %s", res.err, res.stderr)
+	}
+	return decodeJSON[[]task.Task](t, "task list --json", res.stdout)
 }
 
 func decodeHookPayload(t *testing.T, raw json.RawMessage) map[string]any {
@@ -438,7 +459,7 @@ func TestHookCLIHelpAndSkill(t *testing.T) {
 	if claudeHelp.err != nil {
 		t.Fatalf("hook claude help: %v", claudeHelp.err)
 	}
-	for _, want := range []string{"--strict", "Claude Code", "stdin"} {
+	for _, want := range []string{"--strict", "--task-id", "Claude Code", "stdin"} {
 		requireContains(t, "hook claude help", claudeHelp.stdout, want)
 	}
 
@@ -463,6 +484,65 @@ func TestHookCLIHelpAndSkill(t *testing.T) {
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("skills/alaya/SKILL.md missing %q", want)
+		}
+	}
+}
+
+func TestHookExplicitTaskIDAssociation(t *testing.T) {
+	sandbox := t.TempDir()
+	home := initHookHome(t, sandbox)
+
+	// --task-id applies to every hook event and creates the explicit task row.
+	res := runCLIWithInput(t, sandbox, nil,
+		`{"session_id":"sess-flag","hook_event_name":"UserPromptSubmit","prompt":"Flag task"}`,
+		"--home", home, "hook", "claude", "--task-id", "P8R-HOOK-FLAG")
+	if res.err != nil || res.stdout != "" || res.stderr != "" {
+		t.Fatalf("hook --task-id = %+v", res)
+	}
+	events := listHookEvents(t, sandbox, home, "sess-flag")
+	if len(events) != 1 || events[0].TaskID != "P8R-HOOK-FLAG" ||
+		events[0].Metadata["alaya.task.id_source"] != "hook_option" {
+		t.Fatalf("flag hook events = %+v", events)
+	}
+
+	// The reserved alaya_task_id input field provides the same association.
+	res = runCLIWithInput(t, sandbox, nil,
+		`{"session_id":"sess-input","hook_event_name":"UserPromptSubmit","prompt":"Input task","task_id":"ignored","alaya_task_id":"P8R-HOOK-INPUT"}`,
+		"--home", home, "hook", "claude")
+	if res.err != nil || res.stdout != "" || res.stderr != "" {
+		t.Fatalf("hook alaya_task_id = %+v", res)
+	}
+	events = listHookEvents(t, sandbox, home, "sess-input")
+	if len(events) != 1 || events[0].TaskID != "P8R-HOOK-INPUT" ||
+		events[0].Metadata["alaya.task.id_source"] != "hook_input" {
+		t.Fatalf("input hook events = %+v", events)
+	}
+
+	// ALAYA_TASK_ID applies when the flag is absent.
+	res = runCLIWithInputEnv(t, sandbox, map[string]string{"ALAYA_TASK_ID": "P8R-HOOK-ENV"}, nil,
+		`{"session_id":"sess-env","hook_event_name":"UserPromptSubmit","turn_id":"turn-env","prompt":"Env task"}`,
+		"--home", home, "hook", "codex")
+	if res.err != nil || res.stdout != "" || res.stderr != "" {
+		t.Fatalf("hook ALAYA_TASK_ID = %+v", res)
+	}
+	events = listHookEvents(t, sandbox, home, "sess-env")
+	if len(events) != 1 || events[0].TaskID != "P8R-HOOK-ENV" ||
+		events[0].Metadata["alaya.task.id_source"] != "hook_option" {
+		t.Fatalf("env hook events = %+v", events)
+	}
+
+	tasks := listHookTasks(t, sandbox, home)
+	byID := make(map[string]task.Task, len(tasks))
+	for _, item := range tasks {
+		byID[item.ID] = item
+	}
+	for _, wantID := range []string{"P8R-HOOK-FLAG", "P8R-HOOK-INPUT", "P8R-HOOK-ENV"} {
+		item, ok := byID[wantID]
+		if !ok {
+			t.Fatalf("explicit task %q missing from %+v", wantID, tasks)
+		}
+		if item.Metadata["alaya.task.origin"] != "explicit" {
+			t.Errorf("task %q origin metadata = %v", wantID, item.Metadata)
 		}
 	}
 }

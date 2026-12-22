@@ -20,11 +20,12 @@ import (
 )
 
 const (
-	// eventSourceProvider and eventSourceAdapter identify events submitted
-	// through the generic MCP tool. Provider-specific adapters tag their own
-	// source in Phase 6.
-	eventSourceProvider = "mcp"
-	eventSourceAdapter  = "alaya-mcp"
+	// defaultEventSourceProvider and eventSourceAdapter identify events
+	// submitted through the generic MCP tool. Deployments can set
+	// SourceProvider to claude-code or codex so MCP and hook events share the
+	// same agent identity provider.
+	defaultEventSourceProvider = "mcp"
+	eventSourceAdapter         = "alaya-mcp"
 
 	// actorMCP attributes proposal transitions and audit entries created by
 	// MCP tools.
@@ -47,10 +48,11 @@ var supportedLearningTypes = map[string]governance.ProposalType{
 }
 
 type handlers struct {
-	cognitive *cognitive.Service
-	ingestion *lifecycle.IngestionService
-	version   string
-	now       func() time.Time
+	cognitive      *cognitive.Service
+	ingestion      *lifecycle.IngestionService
+	version        string
+	sourceProvider string
+	now            func() time.Time
 }
 
 func (h *handlers) getContext(ctx context.Context, _ *sdk.CallToolRequest, in getContextInput) (*sdk.CallToolResult, cogcontext.CognitiveContext, error) {
@@ -90,7 +92,7 @@ func (h *handlers) submitEvent(ctx context.Context, _ *sdk.CallToolRequest, in s
 	}
 	result, err := h.ingestion.Ingest(ctx, event.LifecycleEvent{
 		Source: event.EventSource{
-			Provider:        eventSourceProvider,
+			Provider:        h.sourceProvider,
 			Adapter:         eventSourceAdapter,
 			ProviderVersion: h.version,
 		},
@@ -125,11 +127,8 @@ func (h *handlers) submitExperience(ctx context.Context, _ *sdk.CallToolRequest,
 	taskID := strings.TrimSpace(in.TaskID)
 	evidence := append([]string(nil), in.EvidenceRefs...)
 	sourceEvents := append([]string(nil), in.SourceEventIDs...)
-	if len(sourceEvents) == 0 {
-		sourceEvents = append([]string(nil), evidence...)
-	}
-	if len(sourceEvents) == 0 {
-		return nil, proposalView{}, errors.New("evidence_refs or source_event_ids must contain at least one event id")
+	if !containsNonEmpty(sourceEvents) {
+		return nil, proposalView{}, errors.New("source_event_ids must contain at least one Event ID returned by alaya_submit_event; evidence_refs are free-form and are not converted to Event IDs, and Task IDs are not Event IDs")
 	}
 	confidence := experienceDefaultConfidence
 	if in.Confidence != nil {
@@ -308,13 +307,25 @@ func proposalMetadata(summary string) map[string]string {
 
 func toProposalView(p governance.CognitiveProposal) proposalView {
 	return proposalView{
-		ID:           p.ID,
-		ProposalType: string(p.ProposalType),
-		Status:       string(p.Status),
-		SourceTaskID: p.SourceTaskID,
-		EvidenceRefs: append([]string(nil), p.EvidenceRefs...),
-		CreatedAt:    p.CreatedAt.UTC(),
+		ID:              p.ID,
+		ProposalType:    string(p.ProposalType),
+		Status:          string(p.Status),
+		DecisionStatus:  p.Metadata["decision_status"],
+		DecisionReason:  p.Metadata["decision_reason"],
+		GovernanceLevel: p.Metadata["governance_level"],
+		SourceTaskID:    p.SourceTaskID,
+		EvidenceRefs:    append([]string(nil), p.EvidenceRefs...),
+		CreatedAt:       p.CreatedAt.UTC(),
 	}
+}
+
+func containsNonEmpty(values []string) bool {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func eventToView(e event.LifecycleEvent) eventView {

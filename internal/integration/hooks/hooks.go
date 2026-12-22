@@ -30,6 +30,22 @@ const (
 	EventAgentTaskCompleted = event.EventType("agent.task.completed")
 )
 
+// Reserved hook input fields and event metadata used to associate hook events
+// with an explicit manifest or MCP task ID.
+const (
+	// TaskIDInputField is the reserved hook input field carrying an explicit
+	// ALAYA task ID. It takes precedence over the generic task_id field for
+	// hooks whose provider schema does not define task_id.
+	TaskIDInputField = "alaya_task_id"
+	// MetaTaskIDSource records where an explicit task ID came from.
+	MetaTaskIDSource = "alaya.task.id_source"
+	// TaskIDSourceInput marks a task ID read from the hook payload.
+	TaskIDSourceInput = "hook_input"
+	// TaskIDSourceOption marks a task ID supplied through Options, such as
+	// --task-id or ALAYA_TASK_ID.
+	TaskIDSourceOption = "hook_option"
+)
+
 // Options controls adapter normalization.
 type Options struct {
 	// IncludeToolDetails keeps tool_input, tool_response and error fields in
@@ -38,6 +54,9 @@ type Options struct {
 	IncludeToolDetails bool
 	// Now returns the observation time; nil selects time.Now.
 	Now func() time.Time
+	// TaskID is an optional explicit ALAYA task ID applied to every event
+	// normalized with these options, letting hooks and MCP share one task row.
+	TaskID string
 }
 
 // NowUTC returns the observation timestamp normalized to UTC.
@@ -198,6 +217,27 @@ func IdempotencyKey(provider string, eventType event.EventType, sessionID string
 		return "sha256:" + hex.EncodeToString(sum[:])
 	}
 	return key
+}
+
+// ExplicitTaskID resolves an explicit ALAYA task ID and records its source.
+// Options.TaskID (from --task-id or ALAYA_TASK_ID) is authoritative, followed
+// by the reserved alaya_task_id input field. The generic task_id field is
+// used only when allowTaskIDField is true; Claude's TaskCreated/TaskCompleted
+// hooks use task_id for the provider's own task-list ID. Wrong-typed fields
+// are ignored. Source is "" when no explicit task ID is available.
+func ExplicitTaskID(obj map[string]any, opts Options, allowTaskIDField bool) (id, source string) {
+	if taskID := strings.TrimSpace(opts.TaskID); taskID != "" {
+		return taskID, TaskIDSourceOption
+	}
+	if taskID := StringField(obj, TaskIDInputField); taskID != "" {
+		return taskID, TaskIDSourceInput
+	}
+	if allowTaskIDField {
+		if taskID := StringField(obj, "task_id"); taskID != "" {
+			return taskID, TaskIDSourceInput
+		}
+	}
+	return "", ""
 }
 
 // SnakeCase converts a provider hook event name such as "FutureHookV2" to

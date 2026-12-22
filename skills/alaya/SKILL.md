@@ -1,6 +1,6 @@
 ---
 name: alaya
-description: Use ALAYA as your local cognitive layer for substantial tasks. Retrieve task context before starting, consider relevant memories and Seeds while working, submit concise experiences afterwards, and propose learning only when backed by evidence. Do not submit secrets.
+description: Use ALAYA as your local cognitive layer for substantial tasks. Retrieve task context before starting, keep Task, Session, Event, Experience and Proposal IDs distinct, submit concise evidence-backed experiences afterwards, and propose learning only from accepted provenance. Do not submit secrets.
 ---
 
 # ALAYA cognitive layer
@@ -8,6 +8,22 @@ description: Use ALAYA as your local cognitive layer for substantial tasks. Retr
 ALAYA runs locally and is connected to you through MCP (`alaya serve`). Its lifecycle
 hooks record events automatically; this Skill guides when to use ALAYA's tools and how
 to treat what they return.
+
+## ID contract
+
+Never substitute one ID type for another:
+
+| ID | Meaning | Where it comes from | Where it is valid |
+| --- | --- | --- | --- |
+| Task ID | One unit of work | `task_id` returned by `alaya_submit_event`, or an explicit hook task ID | `task_id` on context, event, experience and learning calls |
+| Session ID | One Agent session | Provider session / `session_id` returned by ALAYA | `session_id` on context and event calls |
+| Event ID | One stored lifecycle event | `event.id` returned by `alaya_submit_event` | `source_event_ids` only |
+| Experience ID | One stored Experience | `id` returned by an accepted `alaya_submit_experience` | Memory/Seed `source_experience_ids`, Evaluation `experience_id` |
+| Proposal ID | One cognitive-change proposal | `id` returned by `alaya_propose_learning` | Equals the created entity ID only after the proposal is accepted or approved |
+
+`evidence_refs` is free-form supporting text and is never converted into an ID. A Task
+ID is not an Event ID, an Event ID is not an Experience ID, and a pending Proposal ID is
+not yet an existing entity.
 
 ## Before a substantial task
 
@@ -25,45 +41,73 @@ to treat what they return.
    evidence behind outcomes. Routine lifecycle events (sessions, prompts, tool calls)
    are captured automatically by hooks; you do not need to call `alaya_submit_event`
    for them.
-5. After meaningful work, submit a concise Experience with `alaya_submit_experience`:
-   pass the `task_id` and a short `summary`, plus what the situation was, what you did,
-   the outcome, the lesson, and the event IDs or evidence references that support it.
-   Hooks do not expose their event IDs to you; if no event ID is visible and the tool
-   requires one, first call `alaya_submit_event` with a meaningful event type (for
-   example `task.completed`) and use the returned event ID. Never fabricate IDs.
-   Keep it factual and specific. When the response is accepted, its `id` is also the
-   created Experience id; reuse it as `source_experience_ids` or `experience_id` in
-   later proposals.
+   Use the same `task_id` everywhere. To associate hooks with that task, configure the
+   hook command with `--task-id <task_id>` (or `ALAYA_TASK_ID`) or include the reserved
+   `alaya_task_id` field in the hook input. When MCP and hooks are used together,
+   launch `alaya serve` with the matching provider (for example
+   `alaya serve --provider claude-code`) and pass the matching `agent_id`
+   (`claude-code`) to `alaya_submit_event`; otherwise Runtime may report an agent
+   provider conflict.
+5. To create an Experience, first obtain an Event ID:
+   - Hook events do not expose their event IDs to you. Call
+     `alaya_submit_event` with a meaningful event type (for example `task.completed`),
+     the same `task_id`, and your configured `agent_id`.
+   - Capture `event.id` from the response. This is the Event ID; `task_id` is not an
+     Event ID.
+6. Submit a concise Experience with `alaya_submit_experience`: pass `task_id`, a short
+   `summary`, the situation, actions, outcome, lessons, and an explicit
+   `source_event_ids` list containing the Event IDs returned by `alaya_submit_event`.
+   `source_event_ids` is required and is never inferred from `evidence_refs`.
+   `alaya_submit_experience` does not accept `agent_id`; `agent_id` belongs on
+   `alaya_submit_event`. Never fabricate IDs.
+   Keep it factual and specific. Only when the response is accepted (or a human later
+   approves it) does its `id` identify the created Experience; reuse that **Experience
+   ID** in `source_experience_ids` or `experience_id`. If the response is pending or
+   deferred, inspect `decision_status` and `decision_reason`; do not treat the pending
+   Proposal ID as an existing Experience.
 
 ## Proposing learning
 
-6. Call `alaya_propose_learning` with the `task_id` and one or more `proposals` (each
+7. Call `alaya_propose_learning` with the `task_id` and one or more `proposals` (each
    with a `type` of `memory`, `knowledge`, `seed` or `evaluation` and a matching
    `payload`) only when concrete evidence supports the Memory, Knowledge, Seed or
-   Evaluation proposal. Prefer fewer, well-supported proposals over speculation.
-   For proposals that are applied or later approved, the returned `id` is also the
-   created entity id: use accepted Experience ids in Memory provenance, accepted
-   Memory ids in Knowledge `source_memory_ids`, and accepted Experience/Knowledge ids
-   in Seed provenance. Do not invent or guess entity ids.
+   Evaluation proposal. ALAYA does not automatically convert accepted Experiences into
+   Memory or Knowledge; this explicit call is the creation entry. Prefer fewer,
+   well-supported proposals over speculation.
+   Use provenance by ID type:
+   - Memory `source_experience_ids`: accepted **Experience IDs**, plus optional Event
+     IDs in `source_event_ids`.
+   - Knowledge `source_memory_ids`: accepted **Memory IDs**; `evidence_refs` is
+     free-form supporting evidence, not a foreign key.
+   - Seed `source_experience_ids` / `source_knowledge_ids`: accepted Experience IDs
+     and supported/validated Knowledge IDs, respectively.
+   - Evaluation `experience_id`: an accepted Experience ID; `seed_id` and
+     `seed_activation_id` use their corresponding IDs.
+   For proposals that are accepted or later approved, the returned proposal `id` is
+   also the created entity ID. Do not invent or guess entity IDs, and do not use a
+   deferred or pending proposal as provenance.
    Evaluation proposals should state the `kind` (`experience` or `seed_contribution`),
    task/context, observable behavior, outcome, evidence refs, and whether a meaningful
    comparison exists. Never claim causal contribution: a Seed activation or a later
    success does not prove the Seed caused the outcome.
-7. Proposals are governed by Runtime policy and are not always **pending**. Ordinary
+8. Proposals are governed by Runtime policy and are not always **pending**. Ordinary
    Experiences, Memories, Knowledge and local low-risk Seeds (L0–L2) may be applied
    automatically in the same transaction; high-impact, security-sensitive or
    human-governed changes (L3) and proposals with missing provenance stay pending for a
    human to approve or reject in the CLI (`alaya proposal approve/reject`). Check the
-   returned status and `alaya_list_seeds` before assuming a Memory, Knowledge item or
-   Seed is active. Seed proposals first create a candidate; low-risk L2 candidates are
-   then adopted automatically only when their database-verified provenance passes
+   returned `status`, `decision_status`, `decision_reason` and `governance_level`, and
+   check `alaya_list_seeds` before assuming a Memory, Knowledge item or Seed is active.
+   Deferred validation means the entity was not created; fix the typed IDs and submit a
+   new proposal rather than pretending the pending ID is usable. Seed proposals first
+   create a candidate; low-risk L2 candidates are then adopted automatically only when
+   their database-verified provenance passes
    (`candidate -> validated -> active`), while L3 candidates require human approval
    and explicit human adoption (`alaya seed adopt`). Runtime auto-validation of
    Knowledge never marks it `validated`; `validated` is a human-review outcome.
    Never claim that a Seed activation or adoption proves causal contribution.
-8. Distinguish observed facts from assumptions and inferences. State confidence
+9. Distinguish observed facts from assumptions and inferences. State confidence
    honestly; do not present an inferred conclusion as an authoritative result.
-9. Do not submit secrets or unnecessary sensitive information (credentials, tokens,
+10. Do not submit secrets or unnecessary sensitive information (credentials, tokens,
    passwords, private keys, personal data) in experiences, proposals, prompts, or
    event payloads. Proposal payloads, metadata and evidence refs that match
    credential-like keys or token patterns are rejected with `ErrPrivacyRestricted`;
@@ -74,9 +118,17 @@ to treat what they return.
 - `alaya_get_context` — task context projection (`task_id`, `task_description` required).
 - `alaya_search_memory` / `alaya_search_knowledge` — targeted retrieval with provenance.
 - `alaya_list_seeds` — browse Seeds and candidates.
-- `alaya_submit_event` — submit a lifecycle event when an event type is needed beyond hooks.
-- `alaya_submit_experience` — submit an Experience proposal; Runtime policy may apply L0 automatically (`task_id`, `summary` required).
-- `alaya_propose_learning` — submit Memory, Knowledge, Seed or Evaluation proposals; Runtime policy may auto-apply L0–L2 while L3 or deferred proposals stay pending (`task_id`, `proposals` required).
+- `alaya_submit_event` — submit a lifecycle event and obtain its Event ID (`event_type`,
+  `agent_id` required; `task_id` and `session_id` optional). The agent ID must match the
+  provider configured for hooks/MCP.
+- `alaya_submit_experience` — submit an Experience proposal (`task_id`, `summary`,
+  `source_event_ids` required); does not accept `agent_id`. Runtime policy may apply L0
+  automatically; pending/deferred responses include `decision_status` and
+  `decision_reason`.
+- `alaya_propose_learning` — submit Memory, Knowledge, Seed or Evaluation proposals
+  (`task_id`, `proposals` required); Runtime policy may auto-apply L0–L2 while L3 or
+  deferred proposals stay pending. Each response reports `status`, `decision_status`,
+  `decision_reason` and `governance_level`.
 
 The same tools are also available without this Skill; the Skill only provides workflow
 guidance.

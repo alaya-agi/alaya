@@ -217,6 +217,32 @@ func TestIdempotencyKey(t *testing.T) {
 	}
 }
 
+func TestExplicitTaskID(t *testing.T) {
+	cases := []struct {
+		name       string
+		obj        map[string]any
+		opts       hooks.Options
+		allowTask  bool
+		wantID     string
+		wantSource string
+	}{
+		{"none", map[string]any{}, hooks.Options{}, true, "", ""},
+		{"reserved field", map[string]any{"alaya_task_id": " P8R-T1 "}, hooks.Options{}, false, "P8R-T1", hooks.TaskIDSourceInput},
+		{"generic task_id allowed", map[string]any{"task_id": "manifest-1"}, hooks.Options{}, true, "manifest-1", hooks.TaskIDSourceInput},
+		{"generic task_id disallowed", map[string]any{"task_id": "42"}, hooks.Options{}, false, "", ""},
+		{"reserved beats generic", map[string]any{"task_id": "42", "alaya_task_id": "P8R-T1"}, hooks.Options{}, true, "P8R-T1", hooks.TaskIDSourceInput},
+		{"option beats input", map[string]any{"alaya_task_id": "input-id", "task_id": "42"}, hooks.Options{TaskID: " option-id "}, true, "option-id", hooks.TaskIDSourceOption},
+		{"option only", map[string]any{}, hooks.Options{TaskID: "P8R-T1"}, false, "P8R-T1", hooks.TaskIDSourceOption},
+		{"wrong typed ignored", map[string]any{"alaya_task_id": 42, "task_id": true}, hooks.Options{}, true, "", ""},
+	}
+	for _, tc := range cases {
+		id, source := hooks.ExplicitTaskID(tc.obj, tc.opts, tc.allowTask)
+		if id != tc.wantID || source != tc.wantSource {
+			t.Errorf("%s: ExplicitTaskID = (%q, %q), want (%q, %q)", tc.name, id, source, tc.wantID, tc.wantSource)
+		}
+	}
+}
+
 func TestSnakeCase(t *testing.T) {
 	cases := map[string]string{
 		"PreToolUse":    "pre_tool_use",

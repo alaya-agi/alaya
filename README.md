@@ -68,10 +68,10 @@ alaya knowledge search --query parser  # ranked Knowledge search (defaults to su
 alaya context build --task T --description "Fix parser bug"  # context projection; records Seed activations
 alaya activation list                # recorded Seed activations (independent from Seed state)
 
-alaya serve                          # run the MCP server over stdio (for MCP clients/agents)
+alaya serve [--provider PROVIDER]    # run the MCP server over stdio (default provider: mcp)
 
-alaya hook claude                    # ingest a Claude Code hook payload from stdin (fail-open; --strict for testing)
-alaya hook codex                     # ingest a Codex hook payload from stdin
+alaya hook claude [--task-id ID]     # ingest a Claude Code hook payload from stdin (fail-open; --strict for testing)
+alaya hook codex [--task-id ID]      # ingest a Codex hook payload from stdin
 
 alaya backup create                  # consistent SQLite snapshot in <data dir>/backups/
 alaya backup restore <file>          # restore into a missing database (stop other ALAYA processes first)
@@ -155,9 +155,9 @@ Structured logs (slog, `level=INFO ...`) are written to **stderr**; command resu
 | `alaya activation list [--seed ID] [--task ID] [--limit N] [--json]` | List recorded Seed activations, newest first |
 | `alaya evaluation list [--task ID] [--experience ID] [--seed ID] [--activation ID] [--kind KIND] [--limit N] [--json]` | List evaluation records (`kind`: `experience`, `seed_contribution`), newest first, with exact filters |
 | `alaya evaluation inspect <id> [--json]` | Show an evaluation record with its conclusion, `causal_status`, comparison details, transitions and audit log |
-| `alaya serve` | Run the MCP server over stdin/stdout (protocol on stdout, logs on stderr). Requires an initialized database at the current schema version; exits when the client disconnects or on SIGINT/SIGTERM |
-| `alaya hook claude [--strict]` | Normalize a Claude Code hook JSON payload from stdin and ingest it as an observed lifecycle event. Fail-open by default (errors on stderr, exit 0, stdout always empty); `--strict` returns errors for testing |
-| `alaya hook codex [--strict]` | Normalize a Codex hook JSON payload from stdin and ingest it as an observed lifecycle event (same fail-open contract) |
+| `alaya serve [--provider PROVIDER]` | Run the MCP server over stdin/stdout (protocol on stdout, logs on stderr). `--provider` sets the source provider for MCP-submitted events (default `mcp`; use `claude-code` or `codex` to align with that provider's hooks). Requires an initialized database at the current schema version; exits when the client disconnects or on SIGINT/SIGTERM |
+| `alaya hook claude [--strict] [--task-id ID]` | Normalize a Claude Code hook JSON payload from stdin and ingest it as an observed lifecycle event. Fail-open by default (errors on stderr, exit 0, stdout always empty); `--strict` returns errors for testing. `--task-id` (or `ALAYA_TASK_ID`) associates every event with an explicit task ID |
+| `alaya hook codex [--strict] [--task-id ID]` | Normalize a Codex hook JSON payload from stdin and ingest it as an observed lifecycle event (same fail-open contract and explicit task association) |
 | `alaya backup create` | Write a consistent `VACUUM INTO` snapshot to `<data directory>/backups/alaya-<UTC timestamp>-<short id>.db` and verify it read-only |
 | `alaya backup restore <file> [--replace]` | Validate the backup read-only, apply pending migrations to a staged copy, verify it, install it atomically and verify the restored database. Never overwrites an existing database without `--replace`: the no-replace install is an exclusive atomic hard-link operation with no rename fallback, and filesystems without hard links fail explicitly. Stop all ALAYA processes that have the target database open before restoring (maintenance operation) |
 
@@ -212,7 +212,7 @@ Seed adoption, evaluation records and the Task A → Task B learning workflow ar
   "mcpServers": {
     "alaya": {
       "command": "alaya",
-      "args": ["serve"]
+      "args": ["serve", "--provider", "claude-code"]
     }
   }
 }
@@ -223,19 +223,20 @@ Tools (all structured inputs/outputs with provenance; tool errors surface as exp
 | Tool | Purpose |
 |---|---|
 | `alaya_get_context` | Build the task context projection (Memories, Knowledge, applicable active Seeds, uncertainties). Records Seed activation rows |
-| `alaya_submit_event` | Submit a lifecycle event through the idempotent ingestion service (source `mcp` / `alaya-mcp`, reliability `observed`); optional `idempotency_key` makes retries safe |
-| `alaya_submit_experience` | Submit an Experience proposal (normally auto-applied at L0; missing provenance defers it as pending; `evidence_refs` default to `source_event_ids`; `confidence` defaults to `0.5`) |
+| `alaya_submit_event` | Submit a lifecycle event through the idempotent ingestion service. Source provider is configured by `alaya serve --provider` (default `mcp`; adapter `alaya-mcp`), reliability is `observed`; the response `event.id` is the Event ID. Optional `idempotency_key` makes retries safe |
+| `alaya_submit_experience` | Submit an Experience proposal. `source_event_ids` is required and must contain Event IDs returned by `alaya_submit_event`; `evidence_refs` is free-form and is never converted into Event IDs. This tool does not accept `agent_id`. Normally auto-applied at L0; missing provenance defers it as pending with `decision_status`/`decision_reason`; `confidence` defaults to `0.5` |
 | `alaya_search_memory` | Ranked Memory search with provenance (default status `active`, limit 10) |
 | `alaya_search_knowledge` | Ranked Knowledge search with provenance (default statuses `supported`/`validated`, limit 10) |
 | `alaya_list_seeds` | List Seeds with optional `query`, `status` and `limit` filters |
-| `alaya_propose_learning` | Submit Memory/Knowledge/Seed/Evaluation proposals in one transaction; Runtime policy auto-applies authorized L0–L2 and leaves L3/deferred proposals pending; aggregate status is `accepted`, `pending` or `mixed` |
+| `alaya_propose_learning` | Submit Memory/Knowledge/Seed/Evaluation proposals in one transaction; Runtime policy auto-applies authorized L0–L2 and leaves L3/deferred proposals pending; aggregate status is `accepted`, `pending` or `mixed`, and each proposal reports `decision_status`, `decision_reason` and `governance_level` |
 
 Notes:
 
 - Protocol messages use **stdout** only; structured logs go to stderr. The command fails with the standard hints when the database is uninitialized or migrations are pending.
 - No MCP tool approves, rejects, adopts or retires proposals or Seeds, and there is no raw database access tool. MCP submission goes through the same Runtime policy as other callers, so ordinary L0–L2 proposals may be applied automatically; explicit human review and Seed adoption stay in the CLI/application (`alaya proposal approve/reject`, `alaya seed adopt/reject/retire`).
 - `alaya_get_context` is additive: it records `seed_activations` rows just like `context build`; Seed rows are never modified.
-- Events submitted through the generic tool are tagged provider `mcp`; provider-specific identity comes from the Claude Code and Codex hook adapters (see Agent Integrations).
+- Events submitted through the generic tool use the server's configured source provider. The default is `mcp`; use `--provider claude-code` or `--provider codex` when pairing MCP with that provider's hooks so both paths can share the same agent identity without a provider conflict.
+- **ID contract:** Task, Session, Event, Experience and Proposal IDs are distinct. `alaya_submit_event` returns the Event ID; an accepted `alaya_submit_experience` returns the Experience ID; accepted `alaya_propose_learning` Memory/Knowledge IDs are the entity IDs. Memory `source_experience_ids` require Experience IDs, Knowledge `source_memory_ids` require Memory IDs, and `evidence_refs` is never a substitute for either. Deferred/pending proposals are not existing entities.
 
 ## Agent Integrations (Phase 6)
 
@@ -246,7 +247,7 @@ ALAYA integrates with Claude Code and Codex through three complementary mechanis
 Register the MCP server and install the Skill:
 
 ```bash
-claude mcp add --transport stdio alaya -- alaya serve
+claude mcp add --transport stdio alaya -- alaya serve --provider claude-code
 mkdir -p ~/.claude/skills && cp -r skills/alaya ~/.claude/skills/
 ```
 
@@ -275,7 +276,7 @@ Add ALAYA hooks to `~/.claude/settings.json` (or `.claude/settings.json` for one
 Register the MCP server:
 
 ```bash
-codex mcp add alaya -- alaya serve
+codex mcp add alaya -- alaya serve --provider codex
 ```
 
 or add to `~/.codex/config.toml`:
@@ -283,7 +284,7 @@ or add to `~/.codex/config.toml`:
 ```toml
 [mcp_servers.alaya]
 command = "alaya"
-args = ["serve"]
+args = ["serve", "--provider", "codex"]
 ```
 
 Add hooks to `~/.codex/hooks.json` (`$CODEX_HOME/hooks.json`):
@@ -314,11 +315,12 @@ Codex requires reviewing and trusting non-managed hooks in `/hooks` before they 
 ### Hook behavior and capture policy
 
 - **Normalization:** `alaya hook claude` / `alaya hook codex` read one JSON hook payload from stdin and emit an observed `LifecycleEvent` (provider `claude-code` / `codex`, adapter `claude-hooks` / `codex-hooks`, agent `claude-code` / `codex`) through the shared ingestion service, so idempotency, session/task correlation and storage are the same as for MCP/CLI events. The mapping table is in [`docs/PHASE6_DESIGN.md`](docs/PHASE6_DESIGN.md).
+- **Explicit task association:** pass `--task-id <id>` (or set `ALAYA_TASK_ID`, or include the reserved `alaya_task_id` input field) so hook events join the same Task ID used by `alaya_submit_event`, `alaya_submit_experience` and `alaya_propose_learning`. The event and task metadata record `alaya.task.id_source` (`hook_option` or `hook_input`) and `alaya.task.origin` (`explicit`). On Claude `TaskCreated`/`TaskCompleted`, the provider's `task_id` remains `provider_task_id` and is not mistaken for an ALAYA Task ID. Without an explicit ID, task boundaries remain inferred from prompt/Stop events and session correlation.
 - **Fail-open hooks:** errors go to stderr and the command exits 0 so an agent hook never disrupts the agent; stdout is never written (Claude Code injects stdout from some hook events as context). `--strict` returns errors (non-zero exit) for manual testing.
 - **Capture flags:** `capture.events: false` disables hook ingestion; `capture.tool_details: false` (default) omits `tool_input`, `tool_response` and `error` from normalized payloads and raw events (including `StopFailure` `error`); `capture.raw_payloads: false` (default) discards the redacted raw event during ingestion. `capture.retention_days: N` (default `0` = disabled) clears stored `raw_event` payloads on events created more than N days ago inside the ingestion transaction; normalized events, payloads and provenance are always preserved.
 - **Redaction before persistence:** sensitive keys (`authorization`, `cookie`, `password`, `secret`, `token`, `api_key`, access/private key and credential names; camelCase and `authorization_*` variants included) are replaced with `[REDACTED]`, and common token formats (Bearer/Basic authorization, `sk-…`, `ghp_…`, `AKIA…`, URL credentials, `password=…` and other key/value assignments of any length) are scrubbed inside free text. Free-form text that does not match these patterns is not redacted; disable event capture or tool details for stricter privacy.
 - **Deduplication:** tool, prompt, stop/interrupt and subagent events use provider-stable ids (`tool_use_id`, `prompt_id`/`turn_id`, `agent_id`, `task_id`) for idempotent retries; `SessionStart`, `SessionEnd`, compaction and unknown events have no provider id and are stored per invocation.
-- **Limits:** no automatic installer writes agent config files (use the snippets above); adapters are fixture-tested and the real agents are not run in CI; Claude Code 2.1.346 is real-environment verified (MCP tools, lifecycle capture, governed Seed adoption, Task B context activation and fail-open behavior — see `docs/FINAL_ACCEPTANCE_REPORT.md`); Codex 0.179.0-alpha.5.1 has registration/discovery verification only because isolated `codex exec` could not authenticate, so real Codex task execution and lifecycle capture are not claimed; Codex hooks require trust review and can be disabled by policy; unknown/future hook events are tolerated as `<provider>.hook.<name>`; ALAYA task boundaries are inferred from prompt/Stop events and session correlation.
+- **Limits:** no automatic installer writes agent config files (use the snippets above); adapters are fixture-tested and the real agents are not run in CI; Claude Code 2.1.346 is real-environment verified (MCP tools, lifecycle capture, governed Seed adoption, Task B context activation and fail-open behavior — see `docs/FINAL_ACCEPTANCE_REPORT.md`); Codex 0.179.0-alpha.5.1 has registration/discovery verification only because isolated `codex exec` could not authenticate, so real Codex task execution and lifecycle capture are not claimed; Codex hooks require trust review and can be disabled by policy; unknown/future hook events are tolerated as `<provider>.hook.<name>`; without an explicit task ID, ALAYA task boundaries are inferred from prompt/Stop events and session correlation.
 
 ## Cognitive Learning Loop (Phase 7)
 

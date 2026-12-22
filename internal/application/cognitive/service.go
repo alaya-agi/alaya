@@ -362,7 +362,8 @@ func (s *Service) verifiedProvenanceCount(ctx context.Context, tx Tx, sourceExpe
 			return 0, fmt.Errorf("check seed source experience %q: %w", id, err)
 		}
 		if !ok {
-			return 0, fmt.Errorf("%w: missing experience %q", ErrNotFound, id)
+			return 0, fmt.Errorf("%w: missing experience %q (expected an Experience ID returned by an accepted alaya_submit_experience; Event IDs and Task IDs are not Experience IDs)",
+				ErrNotFound, id)
 		}
 		seen["experience:"+id] = struct{}{}
 	}
@@ -374,7 +375,8 @@ func (s *Service) verifiedProvenanceCount(ctx context.Context, tx Tx, sourceExpe
 		item, err := tx.GetKnowledge(ctx, id)
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
-				return 0, fmt.Errorf("%w: missing knowledge %q", ErrNotFound, id)
+				return 0, fmt.Errorf("%w: missing knowledge %q (expected a Knowledge ID returned by an accepted Knowledge proposal; Memory IDs are not Knowledge IDs)",
+					ErrNotFound, id)
 			}
 			return 0, fmt.Errorf("check seed source knowledge %q: %w", id, err)
 		}
@@ -947,9 +949,29 @@ func requireReference(ok bool, err error, kind, proposalID, id string) error {
 		return fmt.Errorf("check %s %q for proposal %q: %w", kind, id, proposalID, err)
 	}
 	if !ok {
-		return fmt.Errorf("%w: proposal %q references missing %s %q", ErrNotFound, proposalID, kind, id)
+		return fmt.Errorf("%w: proposal %q references missing %s %q (%s)",
+			ErrNotFound, proposalID, kind, id, referenceExpectation(kind))
 	}
 	return nil
+}
+
+func referenceExpectation(kind string) string {
+	switch kind {
+	case "task":
+		return "expected an existing Task ID from alaya_submit_event or an explicit hook task association; Event, Experience and Proposal IDs are not Task IDs"
+	case "event":
+		return "expected an Event ID returned by alaya_submit_event in source_event_ids; Task IDs, Experience IDs and free-form evidence_refs are not Event IDs"
+	case "experience":
+		return "expected an Experience ID returned by an accepted alaya_submit_experience in source_experience_ids; Event IDs and Task IDs are not Experience IDs"
+	case "memory":
+		return "expected a Memory ID returned by an accepted Memory proposal in source_memory_ids; Experience IDs and Event IDs are not Memory IDs"
+	case "knowledge":
+		return "expected a Knowledge ID returned by an accepted Knowledge proposal in source_knowledge_ids; Memory IDs are not Knowledge IDs"
+	case "seed":
+		return "expected an existing Seed ID in lineage"
+	default:
+		return "the referenced ID must already exist with the expected entity type"
+	}
 }
 
 func createEntity(ctx context.Context, tx Tx, b builtEntity) error {

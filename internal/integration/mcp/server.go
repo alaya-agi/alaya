@@ -10,6 +10,7 @@ package mcp
 import (
 	"errors"
 	"log/slog"
+	"strings"
 	"time"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -42,10 +43,11 @@ var ToolNames = []string{
 
 // Deps carries the application services and metadata used by the MCP server.
 type Deps struct {
-	Cognitive *cognitive.Service
-	Ingestion *lifecycle.IngestionService
-	Logger    *slog.Logger
-	Version   string
+	Cognitive      *cognitive.Service
+	Ingestion      *lifecycle.IngestionService
+	Logger         *slog.Logger
+	Version        string
+	SourceProvider string
 }
 
 // NewServer builds the MCP server and registers the seven ALAYA tools. It
@@ -61,6 +63,10 @@ func NewServer(deps Deps) (*sdk.Server, error) {
 	if version == "" {
 		version = "dev"
 	}
+	sourceProvider := strings.TrimSpace(deps.SourceProvider)
+	if sourceProvider == "" {
+		sourceProvider = defaultEventSourceProvider
+	}
 	server := sdk.NewServer(&sdk.Implementation{
 		Name:    "alaya",
 		Title:   "ALAYA cognitive layer",
@@ -71,14 +77,17 @@ func NewServer(deps Deps) (*sdk.Server, error) {
 			"search memories, knowledge and Seeds with the search tools, and submit experiences or learning " +
 			"proposals. Runtime governance policy may apply ordinary L0-L2 proposals in the same transaction; " +
 			"L3 or deferred proposals remain pending for explicit human review. No MCP tool approves, rejects, " +
-			"adopts or retires cognitive state.",
+			"adopts or retires cognitive state. Keep Task, Session, Event, Experience and Proposal IDs distinct; " +
+			"source_event_ids require Event IDs returned by alaya_submit_event, and Memory source_experience_ids " +
+			"require Experience IDs returned by an accepted alaya_submit_experience.",
 		Logger: deps.Logger,
 	})
 	h := &handlers{
-		cognitive: deps.Cognitive,
-		ingestion: deps.Ingestion,
-		version:   version,
-		now:       time.Now,
+		cognitive:      deps.Cognitive,
+		ingestion:      deps.Ingestion,
+		version:        version,
+		sourceProvider: sourceProvider,
+		now:            time.Now,
 	}
 	registerTools(server, h)
 	return server, nil
@@ -113,7 +122,9 @@ func registerTools(server *sdk.Server, h *handlers) {
 		Description: "Submit an Agent lifecycle event (for example task.started, task.completed, tool.failed). " +
 			"Returns the stored normalized event, whether it was a duplicate and how it was correlated to a " +
 			"session/task. Pass idempotency_key to make retries safe. Events submitted this way carry source " +
-			"provider \"mcp\" and reliability \"observed\".",
+			"provider configured for the server (default \"mcp\"; use alaya serve --provider claude-code or " +
+			"--provider codex to align with hook-captured agent identities) and reliability \"observed\". " +
+			"The returned event.id is the Event ID used in source_event_ids; task_id is a Task ID, not an Event ID.",
 		Annotations: additive,
 	}, h.submitEvent)
 
@@ -121,9 +132,11 @@ func registerTools(server *sdk.Server, h *handlers) {
 		Name: ToolSubmitExperience,
 		Description: "Submit an interpreted Experience for a task as a cognitive proposal. Runtime governance " +
 			"policy normally applies an L0 Experience automatically; the returned status reports accepted or " +
-			"pending (deferred validation). This tool never directly approves or adopts proposals. " +
-			"evidence_refs or source_event_ids must contain at least one event id. When accepted, the returned " +
-			"proposal id is also the created Experience id.",
+			"pending (deferred validation) with decision_status and decision_reason. This tool never directly " +
+			"approves or adopts proposals. source_event_ids is required and must contain Event IDs returned by " +
+			"alaya_submit_event; evidence_refs is free-form and is never converted into Event IDs. This tool does " +
+			"not accept agent_id (agent_id belongs to alaya_submit_event). When accepted, the returned proposal id " +
+			"is also the created Experience ID used in Memory source_experience_ids.",
 		Annotations: additive,
 	}, h.submitExperience)
 
@@ -155,8 +168,11 @@ func registerTools(server *sdk.Server, h *handlers) {
 		Description: "Submit learning proposals (Memory, Knowledge, Seed or Evaluation) derived from a " +
 			"task in one transaction. Runtime governance policy applies authorized L0-L2 proposals in that " +
 			"transaction; L3 or missing-reference proposals stay pending for human review. The returned status " +
-			"is accepted, pending or mixed. When accepted (or later approved), the proposal id is also the " +
-			"created entity id and can be reused as a provenance reference. No approval or adoption tool is exposed.",
+			"is accepted, pending or mixed; each proposal also reports decision_status, decision_reason and " +
+			"governance_level. Memory source_experience_ids require Experience IDs, Knowledge source_memory_ids " +
+			"require Memory IDs, and evidence_refs is free-form. When accepted (or later approved), the proposal " +
+			"id is also the created entity id and can be reused as a provenance reference. No approval or adoption " +
+			"tool is exposed.",
 		Annotations: additive,
 	}, h.proposeLearning)
 }

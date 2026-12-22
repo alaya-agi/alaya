@@ -43,6 +43,7 @@ func Normalize(raw []byte, opts hooks.Options) (event.LifecycleEvent, error) {
 	}
 
 	eventType := eventTypeFor(hookName, obj)
+	explicitTaskID, taskIDSource := hooks.ExplicitTaskID(obj, opts, true)
 	fields := commonFields(obj)
 	applyEventFields(fields, obj, hookName, opts.IncludeToolDetails)
 	payload, err := hooks.Payload(fields)
@@ -59,17 +60,22 @@ func Normalize(raw []byte, opts hooks.Options) (event.LifecycleEvent, error) {
 		return event.LifecycleEvent{}, err
 	}
 
+	metadata := map[string]string{"provider_event": hookName}
+	if taskIDSource != "" {
+		metadata[hooks.MetaTaskIDSource] = taskIDSource
+	}
 	now := opts.NowUTC()
 	evt := event.LifecycleEvent{
 		ProtocolVersion: event.ProtocolVersion,
 		Source:          event.EventSource{Provider: Provider, Adapter: AdapterName},
 		AgentID:         DefaultAgentID,
 		SessionID:       sessionID,
+		TaskID:          explicitTaskID,
 		EventType:       eventType,
 		OccurredAt:      now,
 		ObservedAt:      now,
 		Payload:         payload,
-		Metadata:        map[string]string{"provider_event": hookName},
+		Metadata:        metadata,
 		IdempotencyKey:  idempotencyKey(eventType, sessionID, obj),
 		Reliability:     event.ReliabilityObserved,
 		RawEvent:        rawEvent,
@@ -169,7 +175,7 @@ func applyEventFields(fields, obj map[string]any, hookName string, includeToolDe
 		// transcript_path (and minus tool details when details capture is off).
 		// Known common fields are handled explicitly above so wrong-typed
 		// optional values are ignored instead of forwarded.
-		skip := []string{"session_id", "hook_event_name", "cwd", "model", "permission_mode", "prompt_id", "turn_id", "agent_id", "agent_type", "transcript_path"}
+		skip := []string{"session_id", "hook_event_name", "cwd", "model", "permission_mode", "prompt_id", "turn_id", "agent_id", "agent_type", "transcript_path", hooks.TaskIDInputField}
 		if !includeToolDetails {
 			skip = append(skip, toolDetailKeys...)
 		}

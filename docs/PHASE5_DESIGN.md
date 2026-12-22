@@ -217,8 +217,10 @@ intentionally never exposed.
 
 ### 4.3 `alaya_submit_experience`
 
-Description: "Submit an Experience as a pending cognitive proposal for human review.
-Never modifies authoritative state until approved."
+Description: "Submit an interpreted Experience for a task as a cognitive proposal.
+Runtime governance policy normally applies an L0 Experience automatically; pending or
+deferred responses report decision_status and decision_reason. The tool never directly
+approves or adopts proposals and does not accept agent_id."
 
 Input:
 
@@ -230,8 +232,8 @@ type submitExperienceInput struct {
     Actions        []string          `json:"actions,omitempty"`
     Outcome        string            `json:"outcome,omitempty"`
     Lessons        []string          `json:"lessons,omitempty"`
-    EvidenceRefs   []string          `json:"evidence_refs,omitempty"`
-    SourceEventIDs []string          `json:"source_event_ids,omitempty"` // extension; defaults to EvidenceRefs
+    EvidenceRefs   []string          `json:"evidence_refs,omitempty"`    // free-form only
+    SourceEventIDs []string          `json:"source_event_ids"`           // required Event IDs
     Confidence     *float64          `json:"confidence,omitempty"`       // extension; default 0.5
     Metadata       map[string]string `json:"metadata,omitempty"`
 }
@@ -240,18 +242,19 @@ type submitExperienceInput struct {
 Mapping: creates an Experience proposal via `CreateProposal{Type: ProposalExperience,
 Payload: {task_id, summary, situation, actions, outcome, lessons, evidence_refs,
 source_event_ids, confidence}, SourceTaskID: task_id, EvidenceRefs: evidence_refs,
-Actor: "mcp", Metadata: {"submitted_via": "mcp"}}`. Because the domain requires at
-least one `source_event_id` while spec §11.1 only lists `evidence_refs`,
-`source_event_ids` defaults to `evidence_refs` when omitted; if both are empty the
-handler returns `evidence_refs or source_event_ids must contain at least one event id`.
-`confidence` defaults to `0.5` so a spec-shaped call yields a neutral score instead of
-0. Passing `EvidenceRefs` on the proposal input keeps `proposals.evidence_refs` and
+Actor: "mcp", Metadata: {"submitted_via": "mcp"}}`. `source_event_ids` is required and
+must contain Event IDs returned by `alaya_submit_event`; `evidence_refs` is free-form
+and is never converted into Event IDs. If `source_event_ids` is missing or empty the
+tool returns an explicit error naming the expected Event ID type. `confidence`
+defaults to `0.5` so a spec-shaped call yields a neutral score instead of 0. Passing
+`EvidenceRefs` on the proposal input keeps `proposals.evidence_refs` and
 `proposalView.evidence_refs` populated; apply/approval merges payload and proposal
 evidence with duplicates removed by the Experience normalizer. The task must already
 exist (`source_task_id` is checked at creation, `ErrNotFound` surfaces as an explicit
 tool error). Under D29 an L0 Experience is normally applied in the creation
-transaction; missing event provenance defers it as `pending` with
-`decision_status=deferred`. Output: `proposalView` (`id`, `proposal_type`, `status`,
+transaction; wrong or missing event provenance defers it as `pending` with
+`decision_status=deferred` and a typed `decision_reason`. Output: `proposalView` (`id`,
+`proposal_type`, `status`, `decision_status`, `decision_reason`, `governance_level`,
 `source_task_id`, `evidence_refs`, `created_at`), where `status` is `accepted` or
 `pending`.
 
@@ -346,7 +349,9 @@ validated by the existing proposal payload rules (unknown fields rejected; Seed
 proposals cannot set `status` and always start as `candidate`).
 Output: `proposeLearningOutput{TaskID, Summary, Count, Status, Proposals
 []proposalView}`, where aggregate `Status` is `"accepted"` (all applied), `"pending"`
-(none applied) or `"mixed"`. No approval/adoption call exists in this server.
+(none applied) or `"mixed"`. Each `proposalView` also exposes `decision_status`,
+`decision_reason` and `governance_level`. No approval/adoption call exists in this
+server.
 
 ## 5. Application-layer additions
 
@@ -377,10 +382,12 @@ Output: `proposeLearningOutput{TaskID, Summary, Count, Status, Proposals
 
 ## 6. CLI `alaya serve`
 
-- New command `alaya serve` (no flags beyond the persistent `--home`/`--config`):
+- New command `alaya serve [--provider PROVIDER]` (plus the persistent
+  `--home`/`--config`):
   loads config via `openExistingRuntime` (same uninitialized and pending-migration
   errors as other commands), obtains `Cognitive()` and `EventIngestion()`, builds the
-  MCP server (`NewServer` with `buildinfo.Get().Version`), logs `mcp server starting`
+  MCP server (`NewServer` with `buildinfo.Get().Version` and the configured source
+  provider, default `mcp`), logs `mcp server starting`
   (transport stdio) to the configured logger and runs `sdk.Server.Run` over
   `&sdk.IOTransport{Reader: stdin, Writer: stdout}`.
 - `Options` gains `In io.Reader` (default `os.Stdin`) with an `env.in()` helper so
@@ -434,10 +441,11 @@ Output: `proposeLearningOutput{TaskID, Summary, Count, Status, Proposals
     `duplicate=true` and the original event; invalid `occurred_at`/empty `event_type`
     → `IsError`; invalid payload type rejected by schema (tool error); large integer
     payload numbers preserved exactly (`TestSubmitEventPreservesLargeIntegers`).
-  - `alaya_submit_experience`: spec-shaped call with `evidence_refs` creates an L0
-    Experience proposal that is auto-applied (with `evidence_refs` echoed); missing
-    provenance stays pending; `source_event_ids` and `confidence` overrides respected;
-    missing evidence → explicit error; unknown task → `ErrNotFound` text.
+  - `alaya_submit_experience`: explicit `source_event_ids` creates an L0 Experience
+    proposal that is auto-applied (with `evidence_refs` echoed); evidence-only calls
+    are rejected rather than converted; missing/wrong provenance stays pending with
+    `decision_status`/`decision_reason`; `confidence` override respected; unknown task
+    → `ErrNotFound` text.
   - `alaya_propose_learning`: single-batch creates proposals and applies authorized
     L0–L2 entries (aggregate status `accepted`/`pending`/`mixed`), while missing
     provenance defers only those entries; unsupported type, empty proposals or invalid
@@ -466,9 +474,9 @@ Output: `proposeLearningOutput{TaskID, Summary, Count, Status, Proposals
   Task B learning loop are Phase 7.
 - Transport is stdio only; no HTTP/SSE/streamable endpoint or daemon mode.
 - No MCP resources, prompts, sampling, or authentication (local stdio process).
-- Events submitted through the generic MCP tool carry source provider `mcp` /
-  adapter `alaya-mcp`; provider-specific identity/reliability tagging belongs to the
-  Phase 6 adapters.
+- Events submitted through the generic MCP tool carry source provider `mcp` by
+  default (adapter `alaya-mcp`); `alaya serve --provider claude-code|codex` aligns MCP
+  events with the corresponding hook provider, while reliability remains `observed`.
 - No MCP tool to approve/reject proposals or inspect transition/audit history beyond
   the fields returned by list/search/get-context tools; explicit human review and
   Seed adoption stay in the CLI/application.

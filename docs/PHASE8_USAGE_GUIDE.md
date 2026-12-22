@@ -79,13 +79,16 @@ go build -o build/phase8/bin/alaya.exe ./cmd/alaya
     "alaya": {
       "type": "stdio",
       "command": "D:\\Codes\\qiulin\\alaya\\build\\phase8\\bin\\alaya.exe",
-      "args": ["serve", "--home", "D:\\Codes\\qiulin\\alaya\\build\\phase8\\my-run\\alaya-home"]
+      "args": ["serve", "--home", "D:\\Codes\\qiulin\\alaya\\build\\phase8\\my-run\\alaya-home", "--provider", "claude-code"]
     }
   }
 }
 ```
 
 使用 `--strict-mcp-config` 可以忽略用户级其他 MCP server，只加载本次配置。
+`--provider claude-code` 使 MCP 提交的事件与 Claude Code hooks 使用同一 provider/agent
+身份（`agent_id: "claude-code"`），避免 agent conflict；Codex 对应使用
+`--provider codex` 与 `agent_id: "codex"`。
 
 ### 3.2 Hooks 配置
 
@@ -106,6 +109,17 @@ go build -o build/phase8/bin/alaya.exe ./cmd/alaya
 
 其余事件（`PostToolUseFailure`、`SubagentStart`、`SubagentStop`、`PreCompact`、`PostCompact` 等）可按 README 的完整列表加入。Hooks 是 fail-open 的；失败不会中断 Agent。
 
+要让 hooks 与 MCP/Skill 使用同一个 Task ID，在 hook 命令中追加
+`--task-id <manifest_task_id>`，或设置环境变量 `ALAYA_TASK_ID`，或由 hook 输入提供保留字段
+`alaya_task_id`。例如：
+
+```text
+alaya.exe hook claude --home <alaya-home> --task-id p81-demo
+```
+
+不传显式 Task ID 时，hooks 仍按 prompt/Stop 与会话推断任务；此时不要假设推断出的 UUID
+等于 MCP 的 `task_id`。
+
 ### 3.3 Skill 安装
 
 将 `skills/alaya/SKILL.md` 复制到项目级目录：
@@ -115,7 +129,11 @@ New-Item -ItemType Directory -Force -Path ".claude/skills/alaya" | Out-Null
 Copy-Item skills/alaya/SKILL.md .claude/skills/alaya/SKILL.md
 ```
 
-Skill 说明中已包含事件 ID 的回退方式：hooks 不向 Agent 暴露事件 ID；如果 `alaya_submit_experience` 需要事件 ID，先调用 `alaya_submit_event` 获取返回的 ID，再提交 Experience。
+Skill 明确区分五种 ID：Task ID、Session ID、Event ID、Experience ID 和 Proposal ID。hooks
+不向 Agent 暴露 Event ID；提交 Experience 前必须先调用 `alaya_submit_event`，把返回的
+`event.id` 显式放入 `source_event_ids`。`evidence_refs` 是自由文本证据，不会被转换为
+Event ID；`alaya_submit_experience` 也不接受 `agent_id`（`agent_id` 只属于
+`alaya_submit_event`）。
 
 ### 3.4 运行验证示例
 
@@ -125,10 +143,10 @@ claude -p `
   --strict-mcp-config `
   --mcp-config build/phase8/my-run/mcp.json `
   --model opencode-go/deepseek-v4.1-flash `
-  --allowedTools "Read,mcp__alaya__alaya_get_context,mcp__alaya__alaya_submit_event,mcp__alaya__alaya_submit_experience" `
+  --allowedTools "Read,mcp__alaya__alaya_get_context,mcp__alaya__alaya_submit_event,mcp__alaya__alaya_submit_experience,mcp__alaya__alaya_propose_learning" `
   --permission-mode dontAsk `
   --no-session-persistence `
-  "Follow the alaya skill. Use task_id 'p81-demo'. Call alaya_get_context, submit a concise Experience for the task, and reply DONE."
+  "Follow the alaya skill. Use task_id 'p81-demo' and agent_id 'claude-code'. Call alaya_get_context, call alaya_submit_event to obtain an Event ID, submit an Experience with source_event_ids, then propose one Memory using the returned Experience ID and one Knowledge using the returned Memory ID. Reply with the real returned IDs and DONE."
 ```
 
 注意：
@@ -141,10 +159,11 @@ claude -p `
 ## 4. 基本认知工作流
 
 1. **Before task：** 调用 `alaya_get_context`，提供 `task_id` 与清晰的 `task_description`；阅读 `uncertainties`，将其视为建议而非指令。
-2. **Work：** 由 hooks 自动捕获生命周期事件；Agent 专注任务本身。
-3. **After task：** 需要事件 ID 但当前不可见时，先调用 `alaya_submit_event`（例如 `event_type: task.completed`）取得事件 ID；再调用 `alaya_submit_experience` 提交简明、事实性的 Experience。被 accepted 的返回 `id` 同时是创建的 Experience ID，可用于 `source_experience_ids` / `experience_id`。
-4. **Propose learning（仅在证据支持时）：** 通过 `alaya_propose_learning` 提交 Memory / Knowledge / Seed / Evaluation；accepted 的提案 ID 同时是创建的实体 ID（Memory/Knowledge/Seed/Evaluation），可直接用于后续 provenance 链；L3 或 deferred 保持 pending。
-5. **Verify：**
+2. **Work：** 由 hooks 自动捕获生命周期事件；Agent 专注任务本身。需要与 MCP 共享 Task ID 时，hooks 使用 `--task-id`/`ALAYA_TASK_ID`/`alaya_task_id`。
+3. **Event：** 调用 `alaya_submit_event`（使用与服务器 provider 一致的 `agent_id`，例如 `claude-code`），取得并保存返回的 `event.id`（Event ID）。
+4. **Experience：** 调用 `alaya_submit_experience`，显式传入 `source_event_ids: [Event ID]`；只在返回 `status: accepted`（或后续人工批准）后，把返回的 `id` 当作 Experience ID 使用。若 `status: pending`，检查 `decision_status`/`decision_reason`，不要把 pending proposal ID 当作既有实体。
+5. **Propose learning（仅在证据支持时）：** 通过 `alaya_propose_learning` 提交 Memory / Knowledge / Seed / Evaluation。Memory `source_experience_ids` 使用 Experience ID；Knowledge `source_memory_ids` 使用 Memory ID；Seed 使用 Experience/Knowledge ID；Event ID 只放 `source_event_ids`，`evidence_refs` 不替代类型化 ID。accepted 的提案 ID 同时是创建的实体 ID；L3 或 deferred 保持 pending。
+6. **Verify：**
 
 ```powershell
 .\build\phase8\bin\alaya.exe proposal list --home $alayaHome --type experience --status accepted
@@ -155,7 +174,9 @@ claude -p `
 
 ## 5. 任务 ID、成本与实验记录
 
-P8.1 探针确认：hook 自动推断的 task 与 MCP 显式传入的 `task_id` 可能不是同一个 task row。每次运行记录必须同时保存：
+P8-R 后推荐每条 hook 命令都带显式 `--task-id <manifest_task_id>`（或 `ALAYA_TASK_ID` /
+`alaya_task_id`），使 hook 事件与 MCP 调用落在同一 task row。对历史运行或未传显式 ID 的
+hook 运行，仍应在记录中保存以下映射：
 
 - `manifest_task_id`（任务目录中的任务 ID）
 - `hook_task_id`（由 hooks 自动创建的 task）
@@ -180,7 +201,8 @@ Phase 8 已固定的模型为 `opencode-go/deepseek-v4.1-flash`（Claude Code 2.
 
 ## 6. 已知限制（P8.1/P8.2）
 
-- **Task ID 映射：** hooks 推断的 task（例如 `Untitled task` / 生成的 UUID）与 MCP 显式传入的 `task_id` 不是同一个 task row；`result.json` 同时保存 `manifest_task_id` / `hook_task_id` / `mcp_task_id` / `session_id`，分析时按 session 关联。
+- **Task ID 映射：** 传 `--task-id`（或 `ALAYA_TASK_ID` / `alaya_task_id`）时 hooks 与 MCP 共享同一 task row；未传时 hooks 仍会创建推断 task（UUID），与 MCP 的 `task_id` 不同。历史数据保留 `manifest_task_id` / `hook_task_id` / `mcp_task_id` / `session_id` 的映射；分析时按 `manifest_task_id` 与 `session_id` 关联。
+- **Provider 对齐：** 与 Claude/Codex hooks 共用同一 agent 时，MCP 服务器必须分别使用 `--provider claude-code` / `--provider codex`，且 `alaya_submit_event` 的 `agent_id` 必须匹配；默认 provider 为 `mcp`。
 - **模型固定：** 本机默认路由模型 `opencode-go/hy4` 曾被代理以 403 拒绝；P8.2 已固定并实测 `opencode-go/deepseek-v4.1-flash`（Claude Code 2.1.353 会打印 `unrecognized_model` 警告但调用成功）。
 - **Seed/Knowledge 隔离：** `alaya_get_context` 总是投影 active Seeds。B/B0/C2/D 通过 `require_seed_approval: true` 保证不产生新 active Seed；B0 通过 `require_knowledge_review: true` 隐藏非 validated Knowledge。若在这些臂人工 adopt Seed，隔离会失效；runner 会检查并记录 active Seed 增加。
 - **B0/D/C2 分叉混淆：** B0/D 从 B、C2 从 C1 在 M=20 时继承状态；历史 Memory/Knowledge 仍带有源臂行为影响，属于已声明限制。

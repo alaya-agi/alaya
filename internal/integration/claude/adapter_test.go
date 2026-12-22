@@ -313,6 +313,47 @@ func TestNormalizeUnknownEventAndTolerance(t *testing.T) {
 	}
 }
 
+func TestNormalizeExplicitTaskID(t *testing.T) {
+	reserved := normalize(t, `{"session_id":"sess-1","hook_event_name":"UserPromptSubmit","prompt":"Fix bug","alaya_task_id":"P8R-T1"}`, false)
+	if reserved.TaskID != "P8R-T1" || reserved.Metadata[hooks.MetaTaskIDSource] != hooks.TaskIDSourceInput {
+		t.Errorf("reserved task mapping = task %q metadata %v", reserved.TaskID, reserved.Metadata)
+	}
+
+	generic := normalize(t, `{"session_id":"sess-1","hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"tu-1","task_id":"manifest-2"}`, false)
+	if generic.TaskID != "manifest-2" || generic.Metadata[hooks.MetaTaskIDSource] != hooks.TaskIDSourceInput {
+		t.Errorf("generic task mapping = task %q metadata %v", generic.TaskID, generic.Metadata)
+	}
+
+	// Claude TaskCreated/TaskCompleted use task_id for the provider's own task
+	// list ID, which must not become an ALAYA task ID.
+	providerTask := normalize(t, `{"session_id":"sess-1","hook_event_name":"TaskCreated","task_id":"42","task_subject":"Write tests"}`, false)
+	if providerTask.TaskID != "" {
+		t.Errorf("provider TaskCreated task_id = %q, want empty ALAYA task ID", providerTask.TaskID)
+	}
+	if _, exists := providerTask.Metadata[hooks.MetaTaskIDSource]; exists {
+		t.Errorf("provider TaskCreated has task id source metadata: %v", providerTask.Metadata)
+	}
+	if p := decodeObject(t, providerTask.Payload); p["provider_task_id"] != "42" {
+		t.Errorf("provider task payload = %v", p)
+	}
+	reservedOnProviderTask := normalize(t, `{"session_id":"sess-1","hook_event_name":"TaskCompleted","task_id":"42","alaya_task_id":"P8R-T1"}`, false)
+	if reservedOnProviderTask.TaskID != "P8R-T1" {
+		t.Errorf("TaskCompleted alaya_task_id = %q, want P8R-T1", reservedOnProviderTask.TaskID)
+	}
+	if p := decodeObject(t, reservedOnProviderTask.Payload); p["provider_task_id"] != "42" {
+		t.Errorf("TaskCompleted provider_task_id = %v, want 42", p["provider_task_id"])
+	}
+
+	opts := hooks.Options{Now: fixedNow, TaskID: "P8R-T1"}
+	withOpts, err := claude.Normalize([]byte(`{"session_id":"sess-1","hook_event_name":"Stop","task_id":"42"}`), opts)
+	if err != nil {
+		t.Fatalf("Normalize with option: %v", err)
+	}
+	if withOpts.TaskID != "P8R-T1" || withOpts.Metadata[hooks.MetaTaskIDSource] != hooks.TaskIDSourceOption {
+		t.Errorf("option task mapping = task %q metadata %v", withOpts.TaskID, withOpts.Metadata)
+	}
+}
+
 func TestNormalizeRejectsMalformedInput(t *testing.T) {
 	cases := []struct {
 		name string

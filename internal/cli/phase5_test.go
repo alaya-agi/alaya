@@ -54,7 +54,7 @@ func TestServeCLIOverStdio(t *testing.T) {
 		},
 	}
 	cmd := NewRootCommand(opts)
-	cmd.SetArgs([]string{"--home", home, "serve"})
+	cmd.SetArgs([]string{"--home", home, "serve", "--provider", "claude-code"})
 	done := make(chan error, 1)
 	go func() { done <- cmd.ExecuteContext(ctx) }()
 
@@ -79,7 +79,7 @@ func TestServeCLIOverStdio(t *testing.T) {
 		Name: "alaya_submit_event",
 		Arguments: map[string]any{
 			"event_type": "task.started",
-			"agent_id":   "cli-agent",
+			"agent_id":   "claude-code",
 			"session_id": "sess-cli",
 			"payload":    map[string]any{"title": "CLI task"},
 		},
@@ -100,6 +100,10 @@ func TestServeCLIOverStdio(t *testing.T) {
 			ID        string `json:"id"`
 			TaskID    string `json:"task_id"`
 			EventType string `json:"event_type"`
+			Source    struct {
+				Provider string `json:"provider"`
+				Adapter  string `json:"adapter"`
+			} `json:"source"`
 		} `json:"event"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
@@ -107,6 +111,9 @@ func TestServeCLIOverStdio(t *testing.T) {
 	}
 	if out.Duplicate || out.Event.ID == "" || out.Event.TaskID == "" {
 		t.Errorf("submit_event output = %+v", out)
+	}
+	if out.Event.Source.Provider != "claude-code" || out.Event.Source.Adapter != "alaya-mcp" {
+		t.Errorf("submit_event source = %+v, want provider claude-code / adapter alaya-mcp", out.Event.Source)
 	}
 
 	if err := session.Close(); err != nil {
@@ -156,4 +163,9 @@ func TestServeCLIGuardsAndHelp(t *testing.T) {
 		t.Fatalf("help: %v", res.err)
 	}
 	requireContains(t, "help", res.stdout, "serve")
+	serveHelp := runCLI(t, sandbox, nil, nil, "--home", home, "serve", "--help")
+	if serveHelp.err != nil {
+		t.Fatalf("serve help: %v", serveHelp.err)
+	}
+	requireContains(t, "serve help", serveHelp.stdout, "--provider")
 }

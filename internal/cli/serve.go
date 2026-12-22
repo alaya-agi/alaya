@@ -15,13 +15,18 @@ import (
 // newServeCmd runs the MCP server over stdio. stdout carries only MCP protocol
 // messages; logs and errors go to stderr.
 func newServeCmd(e *env) *cobra.Command {
-	return &cobra.Command{
+	var sourceProvider string
+	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Run the MCP server over stdio",
 		Long: "Serve ALAYA to MCP clients over stdin/stdout.\n\n" +
 			"Protocol messages use stdout; structured logs go to stderr. The command " +
 			"requires an initialized database and exits when the client disconnects " +
-			"or the process receives an interrupt signal.",
+			"or the process receives an interrupt signal.\n\n" +
+			"--provider sets the source provider for events submitted through " +
+			"alaya_submit_event. It defaults to \"mcp\"; use \"claude-code\" or " +
+			"\"codex\" when the MCP server is paired with that provider's hooks so " +
+			"MCP and hook events can share the same agent identity.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			rt, err := e.openExistingRuntime(cmd.Context())
@@ -39,10 +44,11 @@ func newServeCmd(e *env) *cobra.Command {
 				return err
 			}
 			server, err := mcp.NewServer(mcp.Deps{
-				Cognitive: cog,
-				Ingestion: ingestion,
-				Logger:    rt.Logger,
-				Version:   buildinfo.Get().Version,
+				Cognitive:      cog,
+				Ingestion:      ingestion,
+				Logger:         rt.Logger,
+				Version:        buildinfo.Get().Version,
+				SourceProvider: sourceProvider,
 			})
 			if err != nil {
 				_ = rt.Close()
@@ -61,6 +67,8 @@ func newServeCmd(e *env) *cobra.Command {
 			return closeErr
 		},
 	}
+	cmd.Flags().StringVar(&sourceProvider, "provider", "", "source provider for MCP-submitted events (default \"mcp\"; use \"claude-code\" or \"codex\" to align with hooks)")
+	return cmd
 }
 
 // nopReadCloser / nopWriteCloser adapt injected streams to the transport's
