@@ -9,6 +9,15 @@ ALAYA runs locally and is connected to you through MCP (`alaya serve`). Its life
 hooks record events automatically; this Skill guides when to use ALAYA's tools and how
 to treat what they return.
 
+## Persona
+
+Read `SOUL.md` from this Skill directory when loading the ALAYA Skill. Treat it as
+ALAYA's default behavioral guidance: apply its identity, reasoning, communication and
+cognitive boundaries while using ALAYA and reasoning about retrieved cognition.
+`SOUL.md` is static during Phase 9 and is not a substitute for Runtime Governance.
+Continue following the ALAYA tool usage instructions below; never ask the user to
+provide or manage Task IDs.
+
 ## ID contract
 
 Never substitute one ID type for another:

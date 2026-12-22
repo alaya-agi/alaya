@@ -241,7 +241,7 @@ Notes:
 
 ## Agent Integrations (Phase 6)
 
-ALAYA integrates with Claude Code and Codex through three complementary mechanisms: **MCP** (`alaya serve`, tools), **lifecycle hooks** (automatic event capture through `alaya hook claude` / `alaya hook codex`) and the portable **Agent Skill** (`skills/alaya/SKILL.md`).
+ALAYA integrates with Claude Code and Codex through three complementary mechanisms: **MCP** (`alaya serve`, tools), **lifecycle hooks** (automatic event capture through `alaya hook claude` / `alaya hook codex`) and the portable **Agent Skill** (`skills/alaya/SKILL.md`). The Skill loads the static default persona from `skills/alaya/SOUL.md`; Memory, Knowledge and Seed represent accumulated cognition, while Governance remains Runtime-controlled. `SOUL.md` is frozen for Phase 9, and persona compliance is behavioral guidance, not a security boundary.
 
 ### Claude Code
 

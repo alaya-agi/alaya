@@ -71,6 +71,12 @@ P8-R 随后完成了认知链路恢复，并通过真实 Claude Code Host + Deep
 
 只有真实使用暴露出问题，才考虑修改实现。优先修复现有机制，不增加新的架构和抽象。
 
+**SOUL 固定**
+
+Phase 9 期间 `skills/alaya/SOUL.md` 保持静态，不允许 Memory、Knowledge 或 Seed
+自动改写 Persona，也不允许按任务变化 Persona。观察到的变化应归因于累计认知，
+而不是变化中的行为指令。
+
 ### 3.2 本阶段不做的事情
 
 - 不新增 Worker、后台任务或认知处理流水线。

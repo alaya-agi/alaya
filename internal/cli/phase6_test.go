@@ -471,6 +471,8 @@ func TestHookCLIHelpAndSkill(t *testing.T) {
 	text := string(skill)
 	for _, want := range []string{
 		"name: alaya",
+		"SOUL.md",
+		"not a substitute for Runtime Governance",
 		"alaya_get_context",
 		"task_id",
 		"task_description",
@@ -484,6 +486,23 @@ func TestHookCLIHelpAndSkill(t *testing.T) {
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("skills/alaya/SKILL.md missing %q", want)
+		}
+	}
+
+	soulPath := filepath.Join("..", "..", "skills", "alaya", "SOUL.md")
+	soul, err := os.ReadFile(soulPath)
+	if err != nil {
+		t.Fatalf("read soul %s: %v", soulPath, err)
+	}
+	for _, want := range []string{
+		"A Thoughtful Cognitive Companion",
+		"Intellectual Honesty",
+		"Cognitive Boundaries",
+		"Governance Boundaries",
+		"Never bypass Runtime validation.",
+	} {
+		if !strings.Contains(string(soul), want) {
+			t.Errorf("skills/alaya/SOUL.md missing %q", want)
 		}
 	}
 }

@@ -260,6 +260,13 @@ automatically through hooks, so the Skill does not ask the agent to call
 `alaya_submit_event` for routine activity. The system keeps working through MCP alone
 when the Skill is not invoked.
 
+`SOUL.md` lives in the same Skill directory and is referenced from `SKILL.md` with the
+relative path. It defines ALAYA's default identity, values, reasoning style,
+communication style and cognitive/governance boundaries. It is not a Memory, Knowledge,
+Seed or Governance Policy, is frozen for Phase 9, and is behavioral guidance rather than
+a security boundary. Copying `skills/alaya/` therefore installs the Skill and persona
+together; no provider-specific persona definition or runtime loading mechanism exists.
+
 ## 7. Installation documentation
 
 README gains an **Agent Integrations (Phase 6)** section covering:
