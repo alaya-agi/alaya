@@ -6,6 +6,9 @@
 **Claude Code:** `2.1.353`  
 **Purpose:** Verify the repaired Event → Experience → Proposal → Governance → Context chain with a real Claude Code task, not only fixtures.
 
+This run validates the Claude Code Host integration with a DeepSeek model. It does not
+measure the cognitive performance of a Claude model.
+
 ## 1. Isolated setup
 
 - Working root: `build/p8r/e2e` (gitignored).

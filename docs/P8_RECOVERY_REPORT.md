@@ -1,6 +1,7 @@
 # P8-R — Cognitive Pipeline Recovery Report
 
 **Date:** 2026-12-22  
+**Status:** Complete — frozen after verification  
 **Scope:** Repair the minimum cognitive accumulation loop exposed by Phase 8 real use  
 **Code baseline:** `d6c5e84` (working tree changes described below)  
 **Companion evidence:** [`P8_RECOVERY_AUDIT.md`](P8_RECOVERY_AUDIT.md) and [`P8_RECOVERY_E2E_RECORD.md`](P8_RECOVERY_E2E_RECORD.md)
@@ -17,11 +18,24 @@ Runtime L0/L1 governance → persisted active Memory + supported Knowledge →
 
 The audit established that the creation entry for Memory/Knowledge proposals already
 existed and that ALAYA intentionally does **not** auto-convert accepted Experiences
-into Memory/Knowledge. The recovery fixed the ID contract, task/provider association,
-and diagnostic visibility instead of adding a new learning worker, new cognitive
-status, storage layer, or governance rules.
+into Memory/Knowledge. An Experience is an evidence source; Memory and Knowledge are
+explicitly extracted, proposed and governed cognitive objects. The recovery fixed the
+ID contract, task/provider association, and diagnostic visibility instead of adding a
+new learning worker, new cognitive status, storage layer, or governance rules.
 
 No Seed was forced or manually manufactured in the recovery run.
+
+### 1.1 Validation boundaries
+
+- **Host versus model:** the real workflow used Claude Code `2.1.353` as the Host and
+  `opencode-go/deepseek-v4.1-flash` as the driving model. This validates Claude Code
+  Host integration and a DeepSeek-driven real workflow; it does not establish the
+  cognitive performance of a Claude model.
+- **Loop versus cognitive quality:** P8-R proves that cognitive objects can be created,
+  governed, persisted and retrieved across tasks. It does not prove long-term Memory
+  reliability, correct Knowledge transfer across varied tasks, effective Seed
+  formation, or measurable improvement in Agent task performance. Those remain
+  longitudinal validation questions.
 
 ## 2. Confirmed root causes and fixes
 
