@@ -23,6 +23,7 @@ import (
 	mcpserver "github.com/alaya-agi/alaya/internal/integration/mcp"
 	"github.com/alaya-agi/alaya/internal/storage/sqlite"
 	"github.com/alaya-agi/alaya/migrations"
+	"github.com/google/uuid"
 )
 
 type testEnv struct {
@@ -394,7 +395,7 @@ func TestListToolsAndSchemas(t *testing.T) {
 	}
 
 	required := map[string][]string{
-		mcpserver.ToolGetContext:       {"task_id", "task_description"},
+		mcpserver.ToolGetContext:       {"task_description"},
 		mcpserver.ToolSubmitEvent:      {"event_type", "agent_id"},
 		mcpserver.ToolSubmitExperience: {"task_id", "summary", "source_event_ids"},
 		mcpserver.ToolSearchMemory:     {"query"},
@@ -1064,6 +1065,45 @@ func TestListSeedsTool(t *testing.T) {
 	}
 	if errText := env.callErr(mcpserver.ToolListSeeds, map[string]any{"query": "!!!"}); !strings.Contains(errText, "seed query has no searchable terms") {
 		t.Errorf("invalid seed query error = %q", errText)
+	}
+}
+
+func TestGetContextToolAllocatesTaskIDWhenOmitted(t *testing.T) {
+	env := newTestEnv(t)
+
+	var first cogcontext.CognitiveContext
+	env.callOK(mcpserver.ToolGetContext, map[string]any{
+		"task_description": "allocate a task id for this context",
+	}, &first)
+	requireUUIDv4(t, first.TaskID)
+
+	var reused cogcontext.CognitiveContext
+	env.callOK(mcpserver.ToolGetContext, map[string]any{
+		"task_id":          first.TaskID,
+		"task_description": "allocate a task id for this context",
+	}, &reused)
+	if reused.TaskID != first.TaskID {
+		t.Fatalf("explicit reuse task_id = %q, want %q", reused.TaskID, first.TaskID)
+	}
+
+	var second cogcontext.CognitiveContext
+	env.callOK(mcpserver.ToolGetContext, map[string]any{
+		"task_description": "allocate a task id for this context",
+	}, &second)
+	requireUUIDv4(t, second.TaskID)
+	if second.TaskID == first.TaskID {
+		t.Fatalf("omitted task_id was unexpectedly reused: %q", second.TaskID)
+	}
+}
+
+func requireUUIDv4(t *testing.T, value string) {
+	t.Helper()
+	parsed, err := uuid.Parse(value)
+	if err != nil {
+		t.Fatalf("task_id %q is not a UUID: %v", value, err)
+	}
+	if parsed.Version() != uuid.Version(4) {
+		t.Fatalf("task_id %q UUID version = %d, want 4", value, parsed.Version())
 	}
 }
 

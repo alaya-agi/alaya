@@ -12,6 +12,7 @@ import (
 	"github.com/alaya-agi/alaya/internal/domain/activation"
 	"github.com/alaya-agi/alaya/internal/domain/knowledge"
 	"github.com/alaya-agi/alaya/internal/domain/memory"
+	"github.com/google/uuid"
 )
 
 const testTSLayout = "2006-01-02T15:04:05.000000000Z"
@@ -660,7 +661,6 @@ func TestBuildContextLimitsAndValidation(t *testing.T) {
 		req  cognitive.ContextRequest
 		want string
 	}{
-		{"missing task", cognitive.ContextRequest{TaskDescription: "parser"}, "task_id is required"},
 		{"missing description", cognitive.ContextRequest{TaskID: "t"}, "task_description is required"},
 		{"no searchable terms", cognitive.ContextRequest{TaskID: "t", TaskDescription: "!!!"}, "no searchable terms"},
 	}
@@ -668,6 +668,60 @@ func TestBuildContextLimitsAndValidation(t *testing.T) {
 		if _, err := limitFixture.env.svc.BuildContext(ctx, tc.req); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s error = %v, want containing %q", tc.name, err, tc.want)
 		}
+	}
+}
+
+func TestBuildContextAllocatesTaskIDWhenMissing(t *testing.T) {
+	ctx := context.Background()
+	f := newRuntimeFixture(t)
+	f.addMemory(memoryFixture{
+		ID:        "mem-generated-task",
+		Content:   "parser context for generated task",
+		CreatedAt: f.base,
+	})
+
+	first, err := f.env.svc.BuildContext(ctx, cognitive.ContextRequest{
+		TaskDescription: "parser context generated task",
+	})
+	if err != nil {
+		t.Fatalf("BuildContext without task_id: %v", err)
+	}
+	requireUUIDv4(t, first.TaskID)
+	if len(first.Memories) != 1 || first.Memories[0].MemoryID != "mem-generated-task" {
+		t.Fatalf("generated-task context memories = %+v", first.Memories)
+	}
+
+	reused, err := f.env.svc.BuildContext(ctx, cognitive.ContextRequest{
+		TaskID:          first.TaskID,
+		TaskDescription: "parser context generated task",
+	})
+	if err != nil {
+		t.Fatalf("BuildContext with returned task_id: %v", err)
+	}
+	if reused.TaskID != first.TaskID {
+		t.Fatalf("reused task_id = %q, want %q", reused.TaskID, first.TaskID)
+	}
+
+	second, err := f.env.svc.BuildContext(ctx, cognitive.ContextRequest{
+		TaskDescription: "parser context generated task",
+	})
+	if err != nil {
+		t.Fatalf("second BuildContext without task_id: %v", err)
+	}
+	requireUUIDv4(t, second.TaskID)
+	if second.TaskID == first.TaskID {
+		t.Fatalf("separate omitted calls unexpectedly reused task_id %q", second.TaskID)
+	}
+}
+
+func requireUUIDv4(t *testing.T, value string) {
+	t.Helper()
+	parsed, err := uuid.Parse(value)
+	if err != nil {
+		t.Fatalf("task_id %q is not a UUID: %v", value, err)
+	}
+	if parsed.Version() != uuid.Version(4) {
+		t.Fatalf("task_id %q UUID version = %d, want 4", value, parsed.Version())
 	}
 }
 

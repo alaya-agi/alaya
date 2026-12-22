@@ -78,6 +78,9 @@ func NewServer(deps Deps) (*sdk.Server, error) {
 			"proposals. Runtime governance policy may apply ordinary L0-L2 proposals in the same transaction; " +
 			"L3 or deferred proposals remain pending for explicit human review. No MCP tool approves, rejects, " +
 			"adopts or retires cognitive state. Keep Task, Session, Event, Experience and Proposal IDs distinct; " +
+			"alaya_get_context allocates a UUIDv4 when task_id is omitted; save the returned task_id and reuse it " +
+			"for later calls in the same task (passing the returned ID is required for continuity; each omitted call " +
+			"allocates a new task ID). " +
 			"source_event_ids require Event IDs returned by alaya_submit_event, and Memory source_experience_ids " +
 			"require Experience IDs returned by an accepted alaya_submit_experience.",
 		Logger: deps.Logger,
@@ -111,7 +114,9 @@ func registerTools(server *sdk.Server, h *handlers) {
 		Name: ToolGetContext,
 		Description: "Retrieve relevant cognitive context for a task: matching Memories, Knowledge and " +
 			"applicable active Seeds with relevance, provenance and uncertainties. Also records one Seed " +
-			"activation row per projected Seed. Describe the task in task_description. Per-section limits " +
+			"activation row per projected Seed. Describe the task in task_description. task_id is optional: " +
+			"omit it to allocate a UUIDv4 for a new task, then reuse the returned task_id for later calls in " +
+			"the same task; omitting it again allocates a different task. Per-section limits " +
 			"default to 5/5/3; runtime.max_context_items and runtime.max_context_tokens configure the total " +
 			"item cap and projected text budget.",
 		Annotations: additive,

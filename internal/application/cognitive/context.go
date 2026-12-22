@@ -27,8 +27,10 @@ const (
 )
 
 // ContextRequest is the input for building a cognitive context projection.
-// TaskID and TaskDescription are required. Zero or negative limits select the
-// defaults; values above the maxima are clamped.
+// TaskDescription is required. TaskID is optional: when empty, BuildContext
+// allocates a UUIDv4 and returns it in CognitiveContext.TaskID so the caller
+// can reuse it for subsequent calls in the same task. Zero or negative limits
+// select the defaults; values above the maxima are clamped.
 type ContextRequest struct {
 	TaskID          string
 	TaskDescription string
@@ -63,6 +65,10 @@ type seedCandidate struct {
 func (s *Service) BuildContext(ctx context.Context, req ContextRequest) (cogcontext.CognitiveContext, error) {
 	if err := ctx.Err(); err != nil {
 		return cogcontext.CognitiveContext{}, err
+	}
+	req.TaskID = strings.TrimSpace(req.TaskID)
+	if req.TaskID == "" {
+		req.TaskID = s.newID()
 	}
 	req, err := s.normalizeContextRequest(req)
 	if err != nil {

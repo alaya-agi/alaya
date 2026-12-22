@@ -35,7 +35,7 @@ func (o *jsonObject) UnmarshalJSON(data []byte) error {
 type getContextInput struct {
 	AgentID         string `json:"agent_id,omitempty" jsonschema:"optional id of the requesting agent"`
 	SessionID       string `json:"session_id,omitempty" jsonschema:"optional session id"`
-	TaskID          string `json:"task_id" jsonschema:"task id"`
+	TaskID          string `json:"task_id,omitempty" jsonschema:"optional task id; omit to allocate a UUIDv4 for a new task, then reuse the returned task_id within that task"`
 	TaskDescription string `json:"task_description" jsonschema:"description of the task used to retrieve relevant Memories, Knowledge and Seeds"`
 	WorkingContext  string `json:"working_context,omitempty" jsonschema:"optional current working context used for retrieval"`
 	Limit           int    `json:"limit,omitempty" jsonschema:"maximum items per section (Memories, Knowledge, Seeds); default 5/5/3, max 50"`

@@ -165,7 +165,7 @@ Input:
 type getContextInput struct {
     AgentID         string `json:"agent_id,omitempty"`
     SessionID       string `json:"session_id,omitempty"`
-    TaskID          string `json:"task_id"`
+    TaskID          string `json:"task_id,omitempty"`
     TaskDescription string `json:"task_description"`
     WorkingContext  string `json:"working_context,omitempty"` // optional extension
     Limit           int    `json:"limit,omitempty"`           // per-section; 0 → service defaults 5/5/3, max 50
@@ -177,6 +177,10 @@ SessionID, MemoryLimit: in.Limit, KnowledgeLimit: in.Limit, SeedLimit: in.Limit}
 `MaxChars` stays at the service default (4000). Output: `cogcontext.CognitiveContext`
 (`task_id`, `agent_id`, `session_id`, `memories`, `knowledge`, `seeds`, `constraints`,
 `uncertainties`, `generated_at`) whose items carry provenance and `activation_id`.
+When `TaskID` is omitted or blank, `BuildContext` allocates a UUIDv4 and returns
+it in `CognitiveContext.TaskID` for reuse by later calls in the same task; explicit
+IDs remain supported for resuming existing tasks. Each omitted call allocates a new
+ID (no server-side session or task state is retained).
 Side effects: records one `seed_activations` row per projected Seed via
 `BuildContext` (additive, Seed rows unchanged); hence not read-only.
 

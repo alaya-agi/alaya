@@ -282,6 +282,14 @@ Implemented requirements (all covered by tests in `internal/storage/sqlite/migra
 - **Tests:** new `internal/integration/mcp/id_chain_test.go` exercises Event → Experience → Memory → Knowledge → active Seed through real MCP tool calls and covers the pending → human-approved path without ID lookups. `go test ./... -count=1` passes.
 - **Baseline re-freeze:** Phase 8 canonical baseline advanced from `9249c9e` to `d866222`; the 25-task catalog and split are unchanged.
 
+### D31 — Task ID is an internal, automatically allocated correlation identifier
+
+- **Problem:** requiring a user or task prompt to supply a Task ID made an internal lifecycle concern part of the user's task description and created unnecessary interaction friction before Phase 9.
+- **Decision:** `task_id` is optional for `alaya_get_context`. When omitted, `BuildContext` allocates a UUIDv4 and returns it in `CognitiveContext.TaskID`. The Agent saves that returned ID in the current task context and reuses it for later `alaya_get_context`, `alaya_submit_event`, `alaya_submit_experience` and `alaya_propose_learning` calls. Each omitted call allocates a new ID; explicit `task_id` remains supported for resuming an existing task. No server-side session manager, persistence, or MCP/hook bridge is introduced.
+- **Implementation:** `internal/application/cognitive/context.go` allocates a UUIDv4 before normalizing an empty TaskID; `internal/integration/mcp/types.go` and server tool descriptions mark `alaya_get_context.task_id` optional; `internal/cli/retrieval.go` updates the `context build --task` help text. `skills/alaya/SKILL.md`, README, `docs/PHASE5_DESIGN.md`, `docs/PHASE4_DESIGN.md` and Phase 9 documents describe the Agent-managed ID lifecycle and explicitly prohibit asking users for a Task ID. Hook session inference is unchanged.
+- **Tests:** Context service tests cover UUIDv4 allocation, reuse of an explicit ID, and distinct IDs for separate omitted calls; MCP schema/tool tests cover the optional field, explicit recovery, and a generated-ID Event → Experience → Memory → Context chain using one Task ID without substituting Session, Event, Experience or Proposal IDs.
+- **Supersession:** this replaces the `alaya_get_context` `task_id`-required wording in D26 and the Phase 5 design snapshot while preserving explicit Task ID compatibility and all provenance validation rules.
+
 ## Open items to re-verify when their phase starts
 
 - **Resolved in Phase 7:** evaluation record semantics, Seed adoption/rejection/retirement workflow, evaluation proposals and the Task A → learning → Task B end-to-end acceptance test (D27).

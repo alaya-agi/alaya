@@ -425,7 +425,7 @@ All new commands reuse `withCognitiveRuntime` (initialized DB, no pending migrat
 |---|---|
 | `alaya memory search` | `--query TEXT`, `--id ID` (repeatable), `--tag TAG` (repeatable), `--status STATUS` (repeatable), `--meta key=value` (repeatable), `--limit N` (default 10), `--json` |
 | `alaya knowledge search` | `--query TEXT`, `--id ID`, `--status STATUS`, `--meta key=value`, `--limit N`, `--json` |
-| `alaya context build` | `--task ID` (required), `--description TEXT` (required), `--context TEXT`, `--agent ID`, `--session ID`, `--memory-limit N`, `--knowledge-limit N`, `--seed-limit N`, `--max-chars N`, `--json` |
+| `alaya context build` | `--task ID` (optional; omit to generate a UUIDv4), `--description TEXT` (required), `--context TEXT`, `--agent ID`, `--session ID`, `--memory-limit N`, `--knowledge-limit N`, `--seed-limit N`, `--max-chars N`, `--json` |
 | `alaya activation list` | `--seed ID`, `--task ID`, `--limit N` (default 50), `--json` |
 
 - `memory search` / `knowledge search` text output: aligned table with relevance, ID,

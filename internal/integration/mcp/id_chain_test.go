@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/alaya-agi/alaya/internal/application/cognitive"
+	"github.com/alaya-agi/alaya/internal/domain/cogcontext"
 	mcpserver "github.com/alaya-agi/alaya/internal/integration/mcp"
 )
 
@@ -151,6 +152,105 @@ func TestMCPReturnedProposalIDsAreReusableAsEntityIDs(t *testing.T) {
 	}
 	if seedStatus != "candidate" {
 		t.Fatalf("approved seed status = %q, want candidate", seedStatus)
+	}
+}
+
+func TestMCPGeneratedTaskIDIsReusedAcrossCognitiveCalls(t *testing.T) {
+	env := newTestEnv(t)
+	const sessionID = "session-generated-task"
+	const description = "generated task identifier cognitive chain"
+
+	var initial cogcontext.CognitiveContext
+	env.callOK(mcpserver.ToolGetContext, map[string]any{
+		"agent_id":         "agent-mcp",
+		"session_id":       sessionID,
+		"task_description": description,
+	}, &initial)
+	requireUUIDv4(t, initial.TaskID)
+	taskID := initial.TaskID
+	if taskID == sessionID {
+		t.Fatalf("generated task_id incorrectly used session_id %q", sessionID)
+	}
+
+	var reused cogcontext.CognitiveContext
+	env.callOK(mcpserver.ToolGetContext, map[string]any{
+		"agent_id":         "agent-mcp",
+		"session_id":       sessionID,
+		"task_id":          taskID,
+		"task_description": description,
+	}, &reused)
+	if reused.TaskID != taskID {
+		t.Fatalf("reused context task_id = %q, want %q", reused.TaskID, taskID)
+	}
+
+	var submitted eventOut
+	env.callOK(mcpserver.ToolSubmitEvent, map[string]any{
+		"event_type":      "task.started",
+		"agent_id":        "agent-mcp",
+		"session_id":      sessionID,
+		"task_id":         taskID,
+		"payload":         map[string]any{"title": "Generated Task ID chain", "description": description},
+		"idempotency_key": "generated-task-id-chain-start",
+	}, &submitted)
+	eventID := submitted.Event.ID
+	if eventID == "" || eventID == taskID || submitted.Event.TaskID != taskID || submitted.Correlation.TaskID != taskID {
+		t.Fatalf("event identity = %+v", submitted)
+	}
+
+	var experience proposalOut
+	env.callOK(mcpserver.ToolSubmitExperience, map[string]any{
+		"task_id":          taskID,
+		"summary":          "Generated task ID was reused across Event, Experience and Proposal",
+		"source_event_ids": []any{eventID},
+		"confidence":       0.9,
+	}, &experience)
+	if experience.Status != "accepted" || experience.SourceTaskID != taskID ||
+		experience.ID == "" || experience.ID == taskID || experience.ID == eventID {
+		t.Fatalf("experience = %+v", experience)
+	}
+
+	var memoryOut proposeLearningOut
+	env.callOK(mcpserver.ToolProposeLearning, map[string]any{
+		"task_id": taskID,
+		"summary": "Generated task ID chain memory",
+		"proposals": []any{
+			memoryProposalPayload(
+				"generated task identifier cognitive chain verified with one Task ID",
+				experience.ID,
+				eventID,
+			),
+		},
+	}, &memoryOut)
+	if memoryOut.Status != "accepted" || memoryOut.TaskID != taskID || len(memoryOut.Proposals) != 1 {
+		t.Fatalf("memory proposal = %+v", memoryOut)
+	}
+	memory := memoryOut.Proposals[0]
+	if memory.Status != "accepted" || memory.SourceTaskID != taskID || memory.ID == taskID || memory.ID == experience.ID {
+		t.Fatalf("memory proposal identity = %+v", memory)
+	}
+	if got := env.countByID("tasks", taskID); got != 1 {
+		t.Fatalf("task rows for %q = %d, want 1", taskID, got)
+	}
+
+	var followup cogcontext.CognitiveContext
+	env.callOK(mcpserver.ToolGetContext, map[string]any{
+		"agent_id":         "agent-mcp",
+		"session_id":       sessionID,
+		"task_id":          taskID,
+		"task_description": description,
+	}, &followup)
+	if followup.TaskID != taskID {
+		t.Fatalf("follow-up context task_id = %q, want %q", followup.TaskID, taskID)
+	}
+	foundMemory := false
+	for _, item := range followup.Memories {
+		if item.MemoryID == memory.ID {
+			foundMemory = true
+			break
+		}
+	}
+	if !foundMemory {
+		t.Fatalf("accepted memory %q missing from generated-task follow-up context", memory.ID)
 	}
 }
 

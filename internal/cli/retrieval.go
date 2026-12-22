@@ -246,7 +246,7 @@ func newContextBuildCmd(e *env) *cobra.Command {
 			})
 		},
 	}
-	cmd.Flags().StringVar(&req.TaskID, "task", "", "task ID (required)")
+	cmd.Flags().StringVar(&req.TaskID, "task", "", "task ID (optional; omit to generate a UUIDv4; reuse the returned ID for the same task)")
 	cmd.Flags().StringVar(&req.TaskDescription, "description", "", "task description used for retrieval and applicability (required)")
 	cmd.Flags().StringVar(&req.WorkingContext, "context", "", "optional current working context")
 	cmd.Flags().StringVar(&req.AgentID, "agent", "", "optional agent ID")

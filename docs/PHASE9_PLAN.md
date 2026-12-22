@@ -191,6 +191,13 @@ ALAYA 能否发现、纠正并停止传播错误认知？
 6. Runtime 按现有 Governance Policy 执行验证和治理。
 7. 认知对象进入后续任务的 Context 检索流程。
 
+Task ID 是 ALAYA 的内部关联标识，不由用户写入任务说明。Agent 在任务开始时调用
+`alaya_get_context`：新任务省略 `task_id`，接收 ALAYA 生成的 UUIDv4 并在当前任务
+上下文中保存；同一任务后续的 Context、Event、Experience 和 Learning Proposal 都复用
+这个 ID。新任务重新省略 `task_id` 以获得新 ID；恢复已有任务时才显式传入原 ID。
+省略 `task_id` 的每次 `alaya_get_context` 调用都会生成新 ID，因此 Agent 必须在同一
+任务内保存并复用首次返回的 ID，且不得向用户索要 Task ID。
+
 不增加新的强制步骤。
 
 尤其不要求每次任务结束都必须创建 Memory 或 Knowledge。
