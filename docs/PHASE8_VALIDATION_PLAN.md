@@ -1,7 +1,7 @@
 # Phase 8 — Real-world Cognitive Validation：重新规划（v2）
 
 **Version:** 2.0
-**Status:** P8.1 Operational Readiness 已完成（带已知限制，2026-12-21）；进入 P8.2 准备
+**Status:** P8.1–P8.4 已完成（P8.3/P8.4 结果与阻塞项见 [`PHASE8_PILOT_REPORT.md`](PHASE8_PILOT_REPORT.md)，2026-12-22）；P8.5 开放
 **理论依据:** [`design/seed_dynamics.md`](design/seed_dynamics.md)
 **参考来源:** 用户提供的 Harness² 参考分析、Proposed consolidated plan（2026-12-21），以及既有 Phase 8 计划
 **定位:** Phase 8 不是继续开发 ALAYA 功能，也不是把 ALAYA 改造成 Harness Optimizer；它是以真实 Code Agent 工作为基础的**认知价值验证阶段**。
@@ -522,7 +522,7 @@ Phase 8 不以“所有指标都提升”为成功条件；根据结果决定下
 
 ## 9. 初始任务清单（当前状态）
 
-| 任务 | 内容 | 当前状态（2026-12-21） |
+| 任务 | 内容 | 当前状态（2026-12-22） |
 | --- | --- | --- |
 | P8.1-01 | 检查 README 中与 L0–L3 治理模型矛盾的旧说明 | 完成（README 已对齐；两处历史文档已标注） |
 | P8.1-02 | 核对默认配置、治理策略和实际实现 | 完成（config show、`governance-revision-v1`、L0–L3 代码、全量测试通过） |
@@ -534,15 +534,20 @@ Phase 8 不以“所有指标都提升”为成功条件；根据结果决定下
 | P8.2-03 | 建立首批真实任务目录 | 完成（[`PHASE8_TASK_CATALOG.md`](PHASE8_TASK_CATALOG.md)，25 active + 2 deferred） |
 | P8.2-04 | 固定模型、Agent、工具和评估条件 | 完成（模型/Agent、工具权限、rubric、预算与 run matrix 已冻结） |
 | P8.2-05 | 完成 Experiment Protocol | 完成（§8.2 全部关闭；[`PHASE8_EVALUATION_PROTOCOL.md`](PHASE8_EVALUATION_PROTOCOL.md)） |
+| P8.3-01 | 运行 20 个 accumulation 任务（B/C1，40 次） | 完成（26/40 PASS；14 次均为 `error_max_budget_usd`；见 [`PHASE8_PILOT_REPORT.md`](PHASE8_PILOT_REPORT.md)） |
+| P8.4-01 | M=20 分叉并运行 A/B0/B/C1/C2/D 评估（30 次） | 完成（30/30 PASS；但 0 Memory、0 Knowledge、0 Seed、Context 全空，H1–H4 均为不确定/未验证） |
+| P8.4-02 | 生成 Comparative Evaluation Report | 完成（[`PHASE8_PILOT_REPORT.md`](PHASE8_PILOT_REPORT.md)） |
+| P8.5-01 | Codex 真实认证工作流与 Linux/macOS 运行验证 | 未运行（不阻塞 P8.3/P8.4） |
 
 ## 10. 立即下一步
 
-进入 **P8.3 Real-world Cognitive Accumulation**：
+P8.3/P8.4 已按冻结矩阵完成。当前立即下一步是修复认知归纳链路，而不是继续扩展 Seed Dynamics：
 
-1. 在固定 `PhaseRoot` 下按目录顺序运行 20 个 accumulation 任务：每任务运行 B 与 C1（共 40 次），单次预算 `$5`、超时 `30` 分钟；
-2. 每任务后记录 Prediction Ledger、实际 Context、成本、测试结果与失败分类；C1 的 L3 审查按冻结脚本执行并记录人工分钟数；
-3. M=20 时从 C1 分叉 C2、从 B 分叉 B0 与 D，并校验 active Seed / Knowledge 可见性；
-4. 进入 P8.4：对 T21–T25 运行 A/B0/B/C1/C2/D（30 次）并按 rubric 盲评；P8.5 不阻塞 P8.3/P8.4。
+1. 在新的冻结 baseline 中纳入 P8-T18 的 provenance/task-ID 约定及相关 hook/MCP 修正；
+2. 强化 Skill 与任务 prompt 的 `get_context` / `propose_learning` 触发和证据示例，确保至少形成并采纳 Memory 与 Knowledge，并逐运行检查工具调用 adherence；
+3. 通过新的预算 amendment 或拆分 migration-heavy 任务，避免预算上限主导失败信号；
+4. 用更有区分力的评估任务替代/补充 T21–T25，并执行匿名盲评；
+5. P8.5 的 Codex 真实认证与 Linux/macOS 验证继续作为非阻塞后续项保留。
 
 ## Appendix A — Task manifest 模板
 
@@ -602,6 +607,7 @@ Phase 8 不以“所有指标都提升”为成功条件；根据结果决定下
 - [`PHASE8_OPERATIONAL_READINESS.md`](PHASE8_OPERATIONAL_READINESS.md) — P8.1 独立核查报告与已知限制；
 - [`PHASE8_USAGE_GUIDE.md`](PHASE8_USAGE_GUIDE.md) — 隔离环境、Claude Code 接入与最小认知工作流手册；
 - [`PHASE8_EVALUATION_PROTOCOL.md`](PHASE8_EVALUATION_PROTOCOL.md) — P8.2 冻结的 run matrix、预算、rubric、错误分类、评分者、Prediction Ledger、L3 人工脚本与隔离规则；
+- [`PHASE8_PILOT_REPORT.md`](PHASE8_PILOT_REPORT.md) — P8.3/P8.4 真实运行结果、指标、H1–H4 判定与阻塞项；
 - [`PHASE8_PILOT_SETUP_VALIDATION.md`](PHASE8_PILOT_SETUP_VALIDATION.md) — 六臂环境、工具隔离与真实 Claude Code 探针验证结果；
 - [`PHASE8_TASK_CATALOG.md`](PHASE8_TASK_CATALOG.md) — P8.2 已冻结任务目录（25 active + 2 deferred）；
 - [`GOVERNANCE_REVISION_REPORT.md`](GOVERNANCE_REVISION_REPORT.md) 与 [`TECHNICAL_DECISIONS.md`](TECHNICAL_DECISIONS.md) D29 — L0–L3 治理模型；
