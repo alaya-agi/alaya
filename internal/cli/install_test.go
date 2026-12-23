@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -183,6 +184,61 @@ func TestInstallClaudeMergesConfiguration(t *testing.T) {
 	assertEmbeddedSkill(t, filepath.Join(claudeHome, "skills", "alaya"))
 }
 
+func TestInstallDeduplicatesEquivalentHookCommands(t *testing.T) {
+	sandbox := t.TempDir()
+	agentHome := filepath.Join(sandbox, "agent-home")
+	command := filepath.Join(sandbox, "alaya.exe")
+	hooksPath := filepath.Join(agentHome, ".codex", "hooks.json")
+	if err := os.MkdirAll(filepath.Dir(hooksPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	document := map[string]any{
+		"hooks": map[string]any{
+			"Stop": []any{
+				map[string]any{"hooks": []any{map[string]any{"type": "command", "command": "user-hook"}}},
+				map[string]any{"hooks": []any{map[string]any{"type": "command", "command": command + " hook codex"}}},
+				map[string]any{"hooks": []any{map[string]any{"type": "command", "command": `"` + command + `" hook codex`}}},
+			},
+		},
+	}
+	encoded, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hooksPath, encoded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res := runCLI(t, sandbox, nil, nil, "--command", command, "--agent-home", agentHome, "install", "codex", "--force")
+	if res.err != nil {
+		t.Fatalf("install codex with duplicate hooks: %v\nstderr: %s", res.err, res.stderr)
+	}
+
+	hooks := decodeJSON[map[string]any](t, "codex hooks", readFile(t, hooksPath))
+	stopGroups := hooks["hooks"].(map[string]any)["Stop"].([]any)
+	if len(stopGroups) != 2 {
+		t.Fatalf("Stop hook group count = %d, want 2 (user + one ALAYA)", len(stopGroups))
+	}
+	if stopGroups[0].(map[string]any)["hooks"].([]any)[0].(map[string]any)["command"] != "user-hook" {
+		t.Error("deduplication removed the user hook")
+	}
+	alayaCommand := stopGroups[1].(map[string]any)["hooks"].([]any)[0].(map[string]any)["command"].(string)
+	if alayaCommand != command+" hook codex" {
+		t.Errorf("canonical ALAYA hook command = %q", alayaCommand)
+	}
+
+	repeat := runCLI(t, sandbox, nil, nil, "--command", command, "--agent-home", agentHome, "install", "codex", "--force")
+	if repeat.err != nil {
+		t.Fatalf("repeat install codex: %v\nstderr: %s", repeat.err, repeat.stderr)
+	}
+	repeatedHooks := decodeJSON[map[string]any](t, "codex hooks", readFile(t, hooksPath))
+	repeatedGroups := repeatedHooks["hooks"].(map[string]any)["Stop"].([]any)
+	if len(repeatedGroups) != 2 {
+		t.Fatalf("repeat Stop hook group count = %d, want 2", len(repeatedGroups))
+	}
+}
+
 func TestInstallSkillForce(t *testing.T) {
 	sandbox := t.TempDir()
 	agentHome := filepath.Join(sandbox, "agent-home")
@@ -287,6 +343,14 @@ func TestInstallHelp(t *testing.T) {
 	requireContains(t, "install help", res.stdout, "alaya install <codex|claude>")
 	requireContains(t, "install help", res.stdout, "--dry-run")
 	requireContains(t, "install help", res.stdout, "--force")
+}
+
+func TestAgentInstructionsRequireDepositionValueGate(t *testing.T) {
+	instructions := agentInstructions("codex")
+	requireContains(t, "agent instructions", instructions, "first apply a value gate")
+	requireContains(t, "agent instructions", instructions, "Do not submit an Experience merely because work finished")
+	requireContains(t, "agent instructions", instructions, "Skip project-specific implementation details")
+	requireContains(t, "agent instructions", instructions, "stable generalizable claims")
 }
 
 func assertEmbeddedSkill(t *testing.T, target string) {

@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"unicode"
 
 	assets "github.com/alaya-agi/alaya"
 	"github.com/spf13/cobra"
@@ -272,8 +273,9 @@ func agentInstructions(agentID string) string {
 
 - When ALAYA MCP tools are available, use the `+"`alaya`"+` Skill before substantial tasks.
 - For a new task, call `+"`alaya_get_context`"+` with a clear task description and save the returned Task ID.
-- At meaningful task completion, call `+"`alaya_submit_event`"+` with event type `+"`task.completed`"+` and agent ID `+"`%s`"+`, then submit a concise Experience using the returned Event ID.
-- Propose Memory only from accepted Experience IDs, and Knowledge only from accepted Memory IDs; never fabricate IDs or claim causal effects.
+- At meaningful task completion, first apply a value gate: submit an Experience only when a future task would plausibly benefit from its situation, decision, failure, or non-obvious outcome. Do not submit an Experience merely because work finished.
+- For an Experience worth keeping, call `+"`alaya_submit_event`"+` with event type `+"`task.completed`"+` and agent ID `+"`%s`"+`, then submit a concise reusable Experience using the returned Event ID. Omit routine action logs, commit hashes, transient workspace state, and one-off project minutiae.
+- Propose Memory only for reusable cross-task operational facts, and Knowledge only for stable generalizable claims supported by accepted Memory IDs. Skip project-specific implementation details, status reports, commit/push operations, meta-validation, and tasks with no durable lesson. Never fabricate IDs or claim causal effects.
 - Hooks already capture routine lifecycle activity. Continue the task normally if ALAYA tools are unavailable, and never submit secrets or unnecessary sensitive data.
 `, agentID)
 }
@@ -500,8 +502,12 @@ func mergeHookConfig(path string, events []string, command string, commandArgs [
 		if !ok {
 			eventGroups = []any{}
 		}
-		if hookEventAlreadyConfigured(eventGroups, hookCommand) {
-			hooks[eventName] = eventGroups
+		normalizedGroups, alreadyConfigured, err := normalizeHookEventGroups(eventGroups, hookCommand)
+		if err != nil {
+			return fmt.Errorf("parse %s: hooks.%s: %w", path, eventName, err)
+		}
+		if alreadyConfigured {
+			hooks[eventName] = normalizedGroups
 			continue
 		}
 		timeout := 0
@@ -534,26 +540,6 @@ func mergeHookConfig(path string, events []string, command string, commandArgs [
 		return fmt.Errorf("create directory %s: %w", filepath.Dir(path), err)
 	}
 	return os.WriteFile(path, encoded, 0o600)
-}
-
-func hookEventAlreadyConfigured(groups []any, command string) bool {
-	for _, groupValue := range groups {
-		group, ok := groupValue.(map[string]any)
-		if !ok {
-			continue
-		}
-		commands, ok := group["hooks"].([]any)
-		if !ok {
-			continue
-		}
-		for _, commandValue := range commands {
-			entry, ok := commandValue.(map[string]any)
-			if ok && entry["command"] == command {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func upsertClaudeMCP(path, command string, args []string, opts installOptions) error {
@@ -672,15 +658,119 @@ func equalClaudeMCP(left, right claudeMCPServer) bool {
 
 func shellCommand(executable string, args ...string) string {
 	parts := make([]string, 0, len(args)+1)
-	parts = append(parts, quoteShellArg(executable))
+	parts = append(parts, quoteShellArgIfNeeded(executable))
 	for _, arg := range args {
-		if strings.ContainsAny(arg, " \t\"'") {
-			parts = append(parts, quoteShellArg(arg))
-		} else {
-			parts = append(parts, arg)
-		}
+		parts = append(parts, quoteShellArgIfNeeded(arg))
 	}
 	return strings.Join(parts, " ")
+}
+
+func normalizeHookEventGroups(groups []any, command string) ([]any, bool, error) {
+	normalizedGroups := make([]any, 0, len(groups))
+	alreadyConfigured := false
+	for _, groupValue := range groups {
+		group, ok := groupValue.(map[string]any)
+		if !ok {
+			return nil, false, errors.New("hook group must be an object")
+		}
+		commandsValue, ok := group["hooks"].([]any)
+		if !ok || commandsValue == nil {
+			return nil, false, errors.New("hook group \"hooks\" must be an array")
+		}
+		commands := make([]any, 0, len(commandsValue))
+		for _, commandValue := range commandsValue {
+			entry, ok := commandValue.(map[string]any)
+			if !ok {
+				return nil, false, errors.New("hook command must be an object")
+			}
+			existingCommand, ok := entry["command"].(string)
+			if !ok {
+				return nil, false, errors.New("hook command must be a string")
+			}
+			if sameShellCommand(existingCommand, command) {
+				if alreadyConfigured {
+					continue
+				}
+				alreadyConfigured = true
+				canonicalEntry := make(map[string]any, len(entry))
+				for key, value := range entry {
+					canonicalEntry[key] = value
+				}
+				canonicalEntry["command"] = command
+				commands = append(commands, canonicalEntry)
+				continue
+			}
+			commands = append(commands, commandValue)
+		}
+		if len(commands) == 0 {
+			continue
+		}
+		group["hooks"] = commands
+		normalizedGroups = append(normalizedGroups, group)
+	}
+	return normalizedGroups, alreadyConfigured, nil
+}
+
+func sameShellCommand(left, right string) bool {
+	leftTokens := shellCommandTokens(left)
+	rightTokens := shellCommandTokens(right)
+	if len(leftTokens) != len(rightTokens) {
+		return false
+	}
+	for index, token := range leftTokens {
+		if rightTokens[index] != token {
+			return false
+		}
+	}
+	return true
+}
+
+func shellCommandTokens(command string) []string {
+	var tokens []string
+	var current strings.Builder
+	var inSingleQuote, inDoubleQuote bool
+	for index, character := range command {
+		switch {
+		case inSingleQuote:
+			if character == '\'' {
+				inSingleQuote = false
+			} else {
+				current.WriteRune(character)
+			}
+		case inDoubleQuote:
+			if character == '\\' && index+1 < len(command) && command[index+1] == '"' {
+				current.WriteRune('"')
+				continue
+			}
+			if character == '"' {
+				inDoubleQuote = false
+			} else {
+				current.WriteRune(character)
+			}
+		case unicode.IsSpace(character):
+			if current.Len() > 0 {
+				tokens = append(tokens, current.String())
+				current.Reset()
+			}
+		case character == '\'':
+			inSingleQuote = true
+		case character == '"':
+			inDoubleQuote = true
+		default:
+			current.WriteRune(character)
+		}
+	}
+	if current.Len() > 0 {
+		tokens = append(tokens, current.String())
+	}
+	return tokens
+}
+
+func quoteShellArgIfNeeded(value string) string {
+	if strings.ContainsAny(value, " \t\"'") {
+		return quoteShellArg(value)
+	}
+	return value
 }
 
 func quoteShellArg(value string) string {

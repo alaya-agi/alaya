@@ -18,6 +18,20 @@ cognitive boundaries while using ALAYA and reasoning about retrieved cognition.
 Continue following the ALAYA tool usage instructions below; never ask the user to
 provide or manage Task IDs.
 
+## Deposition value gate
+
+Do not submit cognitive state merely because a task finished. Submit an Experience
+only when a future task would plausibly benefit from its situation, decision,
+failure, or non-obvious outcome. Routine commits, status reports, meta-validation,
+one-off implementation details, and tasks with no durable lesson should stay out
+of ALAYA. When an Experience is worth keeping, make it concise and reusable:
+summarize the durable situation, decision, outcome, and lesson; omit full action
+logs, commit hashes, transient workspace state, and unnecessary project minutiae.
+
+Memory is for reusable cross-task operational facts. Knowledge is for stable,
+generalizable claims. Neither should preserve project-specific task chronology or
+implementation details that only matter inside one completed task.
+
 ## ID contract
 
 Never substitute one ID type for another:
