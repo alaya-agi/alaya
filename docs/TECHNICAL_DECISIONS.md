@@ -59,7 +59,7 @@ BSD-3-Clause. Used for instance IDs now, domain entity IDs from Phase 2.
 
 ### D7 — Logging: standard library `log/slog`
 
-Spec lists slog. No third-party logging dependency. Text/JSON handler chosen by `logging.format`; level by `logging.level`. Output goes to stderr; logs never include payload contents. Startup/shutdown, database open, configuration created/kept and migration application are logged (`internal/app`, `internal/cli`, migration runner).
+Spec lists slog. No third-party logging dependency. Text/JSON handler chosen by `logging.format`; level by `logging.level`. Output goes to `<data dir>/logs/alaya.log` since D33 (originally stderr); logs never include payload contents. Startup/shutdown, database open, configuration created/kept and migration application are logged (`internal/app`, `internal/cli`, migration runner).
 
 ### D8 — Migrations: in-repo embedded SQL runner (no migration library)
 
@@ -297,6 +297,14 @@ Implemented requirements (all covered by tests in `internal/storage/sqlite/migra
 - **Safety model:** merge rather than replace. Existing hook groups and Codex tables are preserved; Claude JSON is decoded as an open object so unknown top-level fields survive. Global instructions use one managed `<!-- alaya:begin -->` / `<!-- alaya:end -->` block with a conservative deposition value gate, leaving surrounding user content unchanged. A modified Skill or differing Claude MCP entry requires `--force`. `--dry-run`, `--agent-home` and `--command` support inspection and relocation. Codex hook trust remains a manual `/hooks` action.
 - **Implementation:** root `assets.go` embeds `skills/alaya` so an installed binary no longer needs the repository; `internal/cli/install.go` registers the command and performs the safe writes. No schema migration, new dependency or background pipeline is introduced.
 - **Tests:** `internal/cli/install_test.go` covers Codex/Claude dry-run, existing-config preservation, hook merging, semantic deduplication of quoted/unquoted equivalent commands, global instruction insertion, Skill installation, idempotent repeat installation, `AGENTS.override.md` preference and Skill force behavior.
+
+### D33 — Structured logs go to a file; CLI output stays quiet
+
+- **Problem:** runtime slog lines (`configuration kept`, `database opened`, `runtime stopped`) were printed to stderr before normal command output, cluttering `alaya init` and other commands in scripts and everyday use.
+- **Decision:** CLI commands append structured logs to `<data dir>/logs/alaya.log` (file mode `0600`) instead of writing them to stderr. `logging.level` and `logging.format` still control level and text/JSON encoding. Command results remain on stdout, and `cmd/alaya` still prints command errors to stderr.
+- **Boundaries:** uninitialized data directories are never created just to log; `status` and `doctor` before `init` discard logs and leave the filesystem untouched. `alaya init` creates the data layout before building its logger. Hook fail-open diagnostics remain on stderr (hook success stays silent), and `alaya serve` keeps stdout reserved for MCP protocol messages.
+- **Implementation:** `internal/logging.NewFile` wraps a lazy append writer that opens, writes and closes the file per record (no held handle, safe for Windows cleanup). `internal/cli.(*env).newLogger` selects `<data dir>/logs/alaya.log` when the data directory exists (creating `logs/` if needed) and falls back to `io.Discard` otherwise.
+- **Tests:** CLI tests assert empty stderr and log-file contents for init/status/doctor/serve (including JSON format and two-run append), `TestStatusBeforeInit` asserts no data/log directory is created before init, and `internal/logging` covers lazy creation, cross-logger append and invalid configuration.
 
 ## Open items to re-verify when their phase starts
 

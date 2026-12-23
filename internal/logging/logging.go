@@ -2,9 +2,13 @@
 package logging
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"strings"
+	"sync"
 
 	"github.com/alaya-agi/alaya/internal/config"
 )
@@ -37,4 +41,35 @@ func New(cfg config.LoggingConfig, w io.Writer) (*slog.Logger, error) {
 	default:
 		return nil, fmt.Errorf("logging.format: unsupported format %q (supported: text, json)", cfg.Format)
 	}
+}
+
+// fileWriter appends each record to path, opening the file per write so no
+// handle is held between records (safe for Windows file cleanup and deletion).
+type fileWriter struct {
+	mu   sync.Mutex
+	path string
+}
+
+func (w *fileWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	f, err := os.OpenFile(w.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return 0, err
+	}
+	n, writeErr := f.Write(p)
+	closeErr := f.Close()
+	if writeErr != nil {
+		return n, writeErr
+	}
+	return n, closeErr
+}
+
+// NewFile returns a structured logger that appends records to path. The
+// parent directory must already exist; the file is created on the first write.
+func NewFile(cfg config.LoggingConfig, path string) (*slog.Logger, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, errors.New("logging: log file path is empty")
+	}
+	return New(cfg, &fileWriter{path: path})
 }

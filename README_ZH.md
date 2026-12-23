@@ -57,8 +57,8 @@ flowchart LR
   且从不声称存在因果贡献。
 - **安全保障** —— 经过校验的 SQLite 快照（`VACUUM INTO`）与原子、独占式
   安装的恢复流程。
-- **可脚本化** —— 结果输出到 stdout，结构化日志输出到 stderr，所有查询
-  命令支持 `--json`。
+- **可脚本化** —— 结果输出到 stdout，结构化日志追加写入
+  `<数据目录>/logs/alaya.log`，所有查询命令支持 `--json`。
 
 ## 状态
 
@@ -129,7 +129,8 @@ alaya context build --description "修复 parser 缺陷"
 alaya backup create
 ```
 
-命令结果写入 **stdout**（便于管道处理），结构化日志写入 **stderr**。
+命令结果写入 **stdout**（便于管道处理），结构化日志追加写入
+`<数据目录>/logs/alaya.log`。stderr 仅用于命令错误与 Hook fail-open 诊断。
 
 ## 命令
 
@@ -210,7 +211,7 @@ alaya backup create
 
 说明：
 
-- 协议消息只走 stdout；结构化日志走 stderr。
+- 协议消息只走 stdout；结构化日志写入 `<数据目录>/logs/alaya.log`。
 - 任何 MCP 工具都不能批准、拒绝、采纳或退役提案或 Seed，也不提供原始
   数据库访问工具。显式人工审核保留在 CLI 中（`alaya proposal
   approve/reject`、`alaya seed adopt/reject/retire`）。
@@ -378,7 +379,7 @@ logging:
 ├── config.yaml
 ├── alaya.db          （打开时附带 SQLite -wal / -shm 文件）
 ├── backups/          alaya-<timestamp>-<id>.db 快照
-├── logs/
+├── logs/             alaya.log（结构化日志，仅追加）
 └── skills/
 ```
 

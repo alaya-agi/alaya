@@ -30,10 +30,6 @@ func newInitCmd(e *env) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			logger, err := e.newLogger(loaded)
-			if err != nil {
-				return err
-			}
 			cfg := loaded.Config
 
 			dataDir := cfg.Data.Directory
@@ -46,6 +42,11 @@ func newInitCmd(e *env) *cobra.Command {
 				if err := os.MkdirAll(dir, 0o700); err != nil {
 					return fmt.Errorf("create directory %s: %w (check permissions or pass --home to a writable directory)", dir, err)
 				}
+			}
+
+			logger, err := e.newLogger(loaded)
+			if err != nil {
+				return err
 			}
 
 			configCreated := false

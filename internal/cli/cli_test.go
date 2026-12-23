@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -125,8 +126,18 @@ func TestInitStatusDoctorConfigShowLifecycle(t *testing.T) {
 	for _, name := range []string{"config.yaml", "alaya.db", "logs", "backups", "skills"} {
 		mustExist(t, filepath.Join(home, name))
 	}
-	requireContains(t, "init stderr", res.stderr, "database opened")
-	requireContains(t, "init stderr", res.stderr, "runtime stopped")
+	if res.stderr != "" {
+		t.Errorf("init stderr = %q, want empty", res.stderr)
+	}
+	logPath := filepath.Join(home, "logs", "alaya.log")
+	logBytes, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read init log: %v", err)
+	}
+	initLog := string(logBytes)
+	for _, want := range []string{"configuration created", "database opened", "runtime stopped"} {
+		requireContains(t, "init log", initLog, want)
+	}
 	cfgBytes, err := os.ReadFile(filepath.Join(home, "config.yaml"))
 	if err != nil {
 		t.Fatalf("read config: %v", err)
@@ -144,6 +155,17 @@ func TestInitStatusDoctorConfigShowLifecycle(t *testing.T) {
 	for _, want := range []string{"existing, unchanged", "version 5 (up to date)", id1} {
 		requireContains(t, "second init stdout", res.stdout, want)
 	}
+	if res.stderr != "" {
+		t.Errorf("second init stderr = %q, want empty", res.stderr)
+	}
+	logBytes, err = os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read init log again: %v", err)
+	}
+	if got := strings.Count(string(logBytes), "database opened"); got != 2 {
+		t.Errorf("init log has %d 'database opened' entries after two runs, want 2", got)
+	}
+	requireContains(t, "second init log", string(logBytes), "configuration kept")
 	cfgBytes2, err := os.ReadFile(filepath.Join(home, "config.yaml"))
 	if err != nil {
 		t.Fatalf("read config again: %v", err)
@@ -160,6 +182,9 @@ func TestInitStatusDoctorConfigShowLifecycle(t *testing.T) {
 	for _, want := range []string{"ALAYA status", "alaya.db (ok", "version 5 (up to date)", "journal: wal", "foreign keys: on", id1, "(flag)"} {
 		requireContains(t, "status stdout", res.stdout, want)
 	}
+	if res.stderr != "" {
+		t.Errorf("status stderr = %q, want empty", res.stderr)
+	}
 
 	// --- doctor ---
 	res = runCLI(t, sandbox, nil, nil, "--home", home, "doctor")
@@ -171,6 +196,9 @@ func TestInitStatusDoctorConfigShowLifecycle(t *testing.T) {
 	}
 	if strings.Contains(res.stdout, "[FAIL]") || strings.Contains(res.stdout, "[WARN]") {
 		t.Errorf("doctor reported unexpected problems:\n%s", res.stdout)
+	}
+	if res.stderr != "" {
+		t.Errorf("doctor stderr = %q, want empty", res.stderr)
 	}
 
 	// --- config show ---
@@ -205,7 +233,11 @@ func TestStatusBeforeInit(t *testing.T) {
 	}
 	requireContains(t, "status stdout", res.stdout, "not initialized")
 	requireContains(t, "status stdout", res.stdout, "alaya init")
+	if res.stderr != "" {
+		t.Errorf("status stderr = %q, want empty", res.stderr)
+	}
 	mustNotExist(t, filepath.Join(home, "alaya.db"))
+	mustNotExist(t, filepath.Join(home, "logs", "alaya.log"))
 	mustNotExist(t, home)
 }
 
@@ -279,7 +311,59 @@ func TestInitKeepsModifiedConfig(t *testing.T) {
 	if string(after) != custom {
 		t.Errorf("init overwrote customized config:\n%s", after)
 	}
-	requireContains(t, "init stderr", res.stderr, "\"msg\":\"database opened\"")
+	if res.stderr != "" {
+		t.Errorf("second init stderr = %q, want empty", res.stderr)
+	}
+	logBytes, err := os.ReadFile(filepath.Join(home, "logs", "alaya.log"))
+	if err != nil {
+		t.Fatalf("read init log: %v", err)
+	}
+	requireContains(t, "init log", string(logBytes), "\"msg\":\"database opened\"")
+}
+
+func TestInitJSONLogsGoToFile(t *testing.T) {
+	sandbox := t.TempDir()
+	home := filepath.Join(sandbox, "json-logs")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	cfg := "version: 1\nlogging:\n  level: info\n  format: json\n"
+	if err := os.WriteFile(filepath.Join(home, "config.yaml"), []byte(cfg), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	res := runCLI(t, sandbox, nil, nil, "--home", home, "init")
+	if res.err != nil {
+		t.Fatalf("init: %v\n%s", res.err, res.stderr)
+	}
+	requireContains(t, "init stdout", res.stdout, "ALAYA initialized")
+	if res.stderr != "" {
+		t.Errorf("init stderr = %q, want empty", res.stderr)
+	}
+
+	data, err := os.ReadFile(filepath.Join(home, "logs", "alaya.log"))
+	if err != nil {
+		t.Fatalf("read log file: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) == 0 || lines[0] == "" {
+		t.Fatal("log file is empty")
+	}
+	seen := map[string]bool{}
+	for _, line := range lines {
+		var entry struct {
+			Msg string `json:"msg"`
+		}
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("log line is not JSON: %v\n%s", err, line)
+		}
+		seen[entry.Msg] = true
+	}
+	for _, want := range []string{"configuration kept", "database opened", "runtime stopped"} {
+		if !seen[want] {
+			t.Errorf("JSON log missing %q; entries = %v", want, seen)
+		}
+	}
 }
 
 func TestEnvHomeAndFlagPrecedence(t *testing.T) {

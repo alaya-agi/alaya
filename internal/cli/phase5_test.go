@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -128,8 +129,18 @@ func TestServeCLIOverStdio(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("serve did not stop after client disconnect")
 	}
-	if logs := stderr.String(); !strings.Contains(logs, "database opened") {
-		t.Errorf("stderr logs missing startup entries: %q", logs)
+	if stderr.String() != "" {
+		t.Errorf("serve stderr = %q, want empty", stderr.String())
+	}
+	logBytes, err := os.ReadFile(filepath.Join(home, "logs", "alaya.log"))
+	if err != nil {
+		t.Fatalf("read serve log: %v", err)
+	}
+	logs := string(logBytes)
+	for _, want := range []string{"database opened", "mcp server starting", "runtime stopped"} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("serve log missing %q: %q", want, logs)
+		}
 	}
 }
 
@@ -147,6 +158,7 @@ func TestServeCLIGuardsAndHelp(t *testing.T) {
 	}
 	requireContains(t, "uninitialized serve", res.err.Error(), "not initialized")
 	requireContains(t, "uninitialized serve", res.err.Error(), "alaya init")
+	mustNotExist(t, fresh)
 
 	pendingFS := overlayFS(t, map[string]string{
 		"0006_pending.sql": "CREATE TABLE pending_table (id TEXT PRIMARY KEY);",

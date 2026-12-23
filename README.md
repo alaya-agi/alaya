@@ -60,8 +60,8 @@ deferred accordingly, and recorded in transitions and audit logs.
   from Task A to Task B without ever claiming causal contribution.
 - **Safety net** — verified SQLite snapshots (`VACUUM INTO`) and atomic,
   exclusively-installed restores.
-- **Scriptable** — results on stdout, structured logs on stderr, `--json` on
-  every inspection command.
+- **Scriptable** — results on stdout, structured logs appended to
+  `<data dir>/logs/alaya.log`, `--json` on every inspection command.
 
 ## Status
 
@@ -136,7 +136,8 @@ alaya backup create
 ```
 
 Command results are written to **stdout** (pipe-friendly) and structured logs
-to **stderr**.
+are appended to `<data dir>/logs/alaya.log`. Stderr stays quiet except for
+command errors and hook fail-open diagnostics.
 
 ## Commands
 
@@ -218,7 +219,7 @@ provider's hooks so both paths share the same agent identity. The default is
 
 Notes:
 
-- Protocol messages use stdout only; structured logs go to stderr.
+- Protocol messages use stdout only; structured logs go to `<data dir>/logs/alaya.log`.
 - No MCP tool approves, rejects, adopts or retires proposals or Seeds, and
   there is no raw database access tool. Explicit human review stays in the
   CLI (`alaya proposal approve/reject`, `alaya seed adopt/reject/retire`).
@@ -402,7 +403,7 @@ Data directory layout:
 ├── config.yaml
 ├── alaya.db          (+ SQLite -wal / -shm files while open)
 ├── backups/          alaya-<timestamp>-<id>.db snapshots
-├── logs/
+├── logs/             alaya.log (structured logs, append-only)
 └── skills/
 ```
 

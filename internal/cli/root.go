@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/alaya-agi/alaya/internal/config"
@@ -96,8 +97,23 @@ func (e *env) loadConfig() (*config.Loaded, error) {
 	})
 }
 
+// logFileName is the structured log file inside <data dir>/logs.
+const logFileName = "alaya.log"
+
+// newLogger builds the structured logger for <data dir>/logs/alaya.log.
+// Uninitialized data directories are never created just to log: when the data
+// directory does not exist (or the logs directory cannot be created), records
+// are discarded and only command output is shown.
 func (e *env) newLogger(loaded *config.Loaded) (*slog.Logger, error) {
-	return logging.New(loaded.Config.Logging, e.errOut())
+	cfg := loaded.Config
+	if info, err := os.Stat(cfg.Data.Directory); err != nil || !info.IsDir() {
+		return logging.New(cfg.Logging, io.Discard)
+	}
+	logDir := filepath.Join(cfg.Data.Directory, "logs")
+	if err := os.MkdirAll(logDir, 0o700); err != nil {
+		return logging.New(cfg.Logging, io.Discard)
+	}
+	return logging.NewFile(cfg.Logging, filepath.Join(logDir, logFileName))
 }
 
 // Execute runs the CLI with production defaults and the given context. The

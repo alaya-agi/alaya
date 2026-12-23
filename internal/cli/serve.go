@@ -13,14 +13,14 @@ import (
 )
 
 // newServeCmd runs the MCP server over stdio. stdout carries only MCP protocol
-// messages; logs and errors go to stderr.
+// messages; structured logs go to the ALAYA log file.
 func newServeCmd(e *env) *cobra.Command {
 	var sourceProvider string
 	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Run the MCP server over stdio",
 		Long: "Serve ALAYA to MCP clients over stdin/stdout.\n\n" +
-			"Protocol messages use stdout; structured logs go to stderr. The command " +
+			"Protocol messages use stdout; structured logs go to <data dir>/logs/alaya.log. The command " +
 			"requires an initialized database and exits when the client disconnects " +
 			"or the process receives an interrupt signal.\n\n" +
 			"--provider sets the source provider for events submitted through " +
