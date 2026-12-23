@@ -149,6 +149,7 @@ func NewRootCommand(opts Options) *cobra.Command {
 		newEvaluationCmd(e),
 		newServeCmd(e),
 		newHookCmd(e),
+		newInstallCmd(e),
 		newBackupCmd(e),
 	)
 	return root

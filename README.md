@@ -158,6 +158,7 @@ Structured logs (slog, `level=INFO ...`) are written to **stderr**; command resu
 | `alaya serve [--provider PROVIDER]` | Run the MCP server over stdin/stdout (protocol on stdout, logs on stderr). `--provider` sets the source provider for MCP-submitted events (default `mcp`; use `claude-code` or `codex` to align with that provider's hooks). Requires an initialized database at the current schema version; exits when the client disconnects or on SIGINT/SIGTERM |
 | `alaya hook claude [--strict] [--task-id ID]` | Normalize a Claude Code hook JSON payload from stdin and ingest it as an observed lifecycle event. Fail-open by default (errors on stderr, exit 0, stdout always empty); `--strict` returns errors for testing. `--task-id` (or `ALAYA_TASK_ID`) associates every event with an explicit task ID |
 | `alaya hook codex [--strict] [--task-id ID]` | Normalize a Codex hook JSON payload from stdin and ingest it as an observed lifecycle event (same fail-open contract and explicit task association) |
+| `alaya install <codex\|claude> [--agent-home DIR] [--command PATH] [--dry-run] [--force]` | Globally install MCP registration, lifecycle hooks, the embedded Agent Skill and managed cognitive-loop instructions for Codex or Claude Code. Existing configuration is merged, not replaced |
 | `alaya backup create` | Write a consistent `VACUUM INTO` snapshot to `<data directory>/backups/alaya-<UTC timestamp>-<short id>.db` and verify it read-only |
 | `alaya backup restore <file> [--replace]` | Validate the backup read-only, apply pending migrations to a staged copy, verify it, install it atomically and verify the restored database. Never overwrites an existing database without `--replace`: the no-replace install is an exclusive atomic hard-link operation with no rename fallback, and filesystems without hard links fail explicitly. Stop all ALAYA processes that have the target database open before restoring (maintenance operation) |
 
@@ -243,7 +244,28 @@ Notes:
 
 ALAYA integrates with Claude Code and Codex through three complementary mechanisms: **MCP** (`alaya serve`, tools), **lifecycle hooks** (automatic event capture through `alaya hook claude` / `alaya hook codex`) and the portable **Agent Skill** (`skills/alaya/SKILL.md`). The Skill loads the static default persona from `skills/alaya/SOUL.md`; Memory, Knowledge and Seed represent accumulated cognition, while Governance remains Runtime-controlled. `SOUL.md` is frozen for Phase 9, and persona compliance is behavioral guidance, not a security boundary.
 
+### One-command installation
+
+After `alaya init`, install the global integration for one Agent:
+
+```bash
+alaya install codex
+alaya install claude
+```
+
+The installer uses the current ALAYA executable's absolute path and the default Agent home. For Codex it safely merges `~/.codex/config.toml` and `~/.codex/hooks.json`, copies the embedded Skill to `~/.codex/skills/alaya`, and adds a managed cognitive-loop block to `~/.codex/AGENTS.md` (or `AGENTS.override.md` when that file exists). For Claude it safely merges `~/.claude.json` and `~/.claude/settings.json`, copies the Skill to `~/.claude/skills/alaya`, and adds the managed block to `~/.claude/CLAUDE.md`.
+
+Use `--dry-run` before writing, `--agent-home <parent-home>` for a non-default Agent home, `--command <alaya-path>` when the executable should not be the currently running binary, and `--force` to replace a modified Skill or differing Claude MCP entry. Existing hook groups, MCP entries and user instructions are preserved. Codex still requires hook trust review in `/hooks`.
+
 ### Claude Code
+
+The automatic command is preferred:
+
+```bash
+alaya install claude
+```
+
+Manual equivalent:
 
 Register the MCP server and install the Skill:
 
@@ -273,6 +295,14 @@ Add ALAYA hooks to `~/.claude/settings.json` (or `.claude/settings.json` for one
 ```
 
 ### Codex
+
+The automatic command is preferred:
+
+```bash
+alaya install codex
+```
+
+Manual equivalent:
 
 Register the MCP server:
 
@@ -321,7 +351,7 @@ Codex requires reviewing and trusting non-managed hooks in `/hooks` before they 
 - **Capture flags:** `capture.events: false` disables hook ingestion; `capture.tool_details: false` (default) omits `tool_input`, `tool_response` and `error` from normalized payloads and raw events (including `StopFailure` `error`); `capture.raw_payloads: false` (default) discards the redacted raw event during ingestion. `capture.retention_days: N` (default `0` = disabled) clears stored `raw_event` payloads on events created more than N days ago inside the ingestion transaction; normalized events, payloads and provenance are always preserved.
 - **Redaction before persistence:** sensitive keys (`authorization`, `cookie`, `password`, `secret`, `token`, `api_key`, access/private key and credential names; camelCase and `authorization_*` variants included) are replaced with `[REDACTED]`, and common token formats (Bearer/Basic authorization, `sk-…`, `ghp_…`, `AKIA…`, URL credentials, `password=…` and other key/value assignments of any length) are scrubbed inside free text. Free-form text that does not match these patterns is not redacted; disable event capture or tool details for stricter privacy.
 - **Deduplication:** tool, prompt, stop/interrupt and subagent events use provider-stable ids (`tool_use_id`, `prompt_id`/`turn_id`, `agent_id`, `task_id`) for idempotent retries; `SessionStart`, `SessionEnd`, compaction and unknown events have no provider id and are stored per invocation.
-- **Limits:** no automatic installer writes agent config files (use the snippets above); adapters are fixture-tested and the real agents are not run in CI; Claude Code 2.1.346 is real-environment verified (MCP tools, lifecycle capture, governed Seed adoption, Task B context activation and fail-open behavior — see `docs/FINAL_ACCEPTANCE_REPORT.md`); Codex 0.179.0-alpha.5.1 has registration/discovery verification only because isolated `codex exec` could not authenticate, so real Codex task execution and lifecycle capture are not claimed; Codex hooks require trust review and can be disabled by policy; unknown/future hook events are tolerated as `<provider>.hook.<name>`; without an explicit task ID, ALAYA task boundaries are inferred from prompt/Stop events and session correlation.
+- **Limits:** `alaya install` writes configuration but does not make an Agent trust non-managed hooks (Codex still requires `/hooks` review); adapters are fixture-tested and the real agents are not run in CI; Claude Code 2.1.346 is real-environment verified (MCP tools, lifecycle capture, governed Seed adoption, Task B context activation and fail-open behavior — see `docs/FINAL_ACCEPTANCE_REPORT.md`); Codex 0.179.0-alpha.5.1 has registration/discovery verification only because isolated `codex exec` could not authenticate, so real Codex task execution and lifecycle capture are not claimed; Codex hooks require trust review and can be disabled by policy; unknown/future hook events are tolerated as `<provider>.hook.<name>`; without an explicit task ID, ALAYA task boundaries are inferred from prompt/Stop events and session correlation.
 
 ## Cognitive Learning Loop (Phase 7)
 
