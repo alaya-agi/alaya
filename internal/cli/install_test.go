@@ -88,7 +88,7 @@ func TestInstallCodexMergesConfiguration(t *testing.T) {
 	}
 	lastGroup := sessionGroups[len(sessionGroups)-1].(map[string]any)
 	lastCommand := lastGroup["hooks"].([]any)[0].(map[string]any)["command"].(string)
-	if !strings.Contains(lastCommand, `hook codex --home "`+alayaHome+`"`) {
+	if !strings.Contains(lastCommand, `hook codex --home "`+shellPath(alayaHome)+`"`) {
 		t.Errorf("codex ALAYA hook command = %q", lastCommand)
 	}
 
@@ -224,8 +224,9 @@ func TestInstallDeduplicatesEquivalentHookCommands(t *testing.T) {
 		t.Error("deduplication removed the user hook")
 	}
 	alayaCommand := stopGroups[1].(map[string]any)["hooks"].([]any)[0].(map[string]any)["command"].(string)
-	if alayaCommand != command+" hook codex" {
-		t.Errorf("canonical ALAYA hook command = %q", alayaCommand)
+	wantCommand := shellCommand(command, "hook", "codex")
+	if alayaCommand != wantCommand {
+		t.Errorf("canonical ALAYA hook command = %q, want %q", alayaCommand, wantCommand)
 	}
 
 	repeat := runCLI(t, sandbox, nil, nil, "--command", command, "--agent-home", agentHome, "install", "codex", "--force")
@@ -236,6 +237,57 @@ func TestInstallDeduplicatesEquivalentHookCommands(t *testing.T) {
 	repeatedGroups := repeatedHooks["hooks"].(map[string]any)["Stop"].([]any)
 	if len(repeatedGroups) != 2 {
 		t.Fatalf("repeat Stop hook group count = %d, want 2", len(repeatedGroups))
+	}
+}
+
+func TestInstallDeduplicatesSlashVariantsOfHookCommand(t *testing.T) {
+	sandbox := t.TempDir()
+	agentHome := filepath.Join(sandbox, "agent-home")
+	command := filepath.Join(sandbox, "alaya.exe")
+	settingsPath := filepath.Join(agentHome, ".claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	backslashCommand := strings.ReplaceAll(command, "/", `\`) + " hook claude"
+	forwardCommand := strings.ReplaceAll(command, `\`, "/") + " hook claude"
+	document := map[string]any{
+		"hooks": map[string]any{
+			"Stop": []any{
+				map[string]any{"hooks": []any{map[string]any{"type": "command", "command": backslashCommand}}},
+				map[string]any{"hooks": []any{map[string]any{"type": "command", "command": "user-hook"}}},
+				map[string]any{"hooks": []any{map[string]any{"type": "command", "command": forwardCommand}}},
+			},
+		},
+	}
+	encoded, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settingsPath, encoded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res := runCLI(t, sandbox, nil, nil, "--command", command, "--agent-home", agentHome, "install", "claude")
+	if res.err != nil {
+		t.Fatalf("install claude with slash variants: %v\nstderr: %s", res.err, res.stderr)
+	}
+
+	settings := decodeJSON[map[string]any](t, "claude settings", readFile(t, settingsPath))
+	stopGroups := settings["hooks"].(map[string]any)["Stop"].([]any)
+	if len(stopGroups) != 2 {
+		t.Fatalf("Stop hook group count = %d, want 2 (user + one ALAYA)", len(stopGroups))
+	}
+	first := stopGroups[0].(map[string]any)["hooks"].([]any)[0].(map[string]any)["command"]
+	second := stopGroups[1].(map[string]any)["hooks"].([]any)[0].(map[string]any)["command"]
+	wantCommand := shellCommand(command, "hook", "claude")
+	if first == "user-hook" {
+		t.Fatalf("deduplication changed the order of user and ALAYA hooks: %v, %v", first, second)
+	}
+	if first != wantCommand {
+		t.Errorf("canonical ALAYA hook command = %q, want %q", first, wantCommand)
+	}
+	if second != "user-hook" {
+		t.Errorf("user hook = %q, want user-hook", second)
 	}
 }
 

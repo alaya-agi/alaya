@@ -658,11 +658,30 @@ func equalClaudeMCP(left, right claudeMCPServer) bool {
 
 func shellCommand(executable string, args ...string) string {
 	parts := make([]string, 0, len(args)+1)
-	parts = append(parts, quoteShellArgIfNeeded(executable))
+	parts = append(parts, quoteShellArgIfNeeded(shellPath(executable)))
 	for _, arg := range args {
-		parts = append(parts, quoteShellArgIfNeeded(arg))
+		parts = append(parts, quoteShellArgIfNeeded(shellPath(arg)))
 	}
 	return strings.Join(parts, " ")
+}
+
+// shellPath converts Windows separators to forward slashes so hook commands
+// survive shells (such as Git Bash) that treat backslashes as escapes.
+func shellPath(value string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ReplaceAll(value, `\`, `/`)
+	}
+	return value
+}
+
+// normalizeShellToken makes hook command arguments comparable across path
+// separator and (on Windows) letter-case differences.
+func normalizeShellToken(value string) string {
+	normalized := strings.ReplaceAll(value, `\`, `/`)
+	if runtime.GOOS == "windows" {
+		normalized = strings.ToLower(normalized)
+	}
+	return normalized
 }
 
 func normalizeHookEventGroups(groups []any, command string) ([]any, bool, error) {
@@ -718,7 +737,7 @@ func sameShellCommand(left, right string) bool {
 		return false
 	}
 	for index, token := range leftTokens {
-		if rightTokens[index] != token {
+		if normalizeShellToken(rightTokens[index]) != normalizeShellToken(token) {
 			return false
 		}
 	}
